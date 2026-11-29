@@ -61,7 +61,10 @@ import {
   Sliders,
   UserCheck,
   AlertTriangle,
-  BarChart3
+  BarChart3,
+  ExternalLink,
+  Store,
+  Briefcase
 } from 'lucide-react';
 import { SchoolsView } from './SchoolsView';
 import { ProfileView } from './ProfileView';
@@ -11143,8 +11146,8 @@ function AuthView({ onLogin }: { onLogin: (user: { email: string, name: string, 
   };
 
   return (
-    <div className="min-h-screen bg-slate-900 flex items-center justify-center p-6 font-sans">
-      <div className="w-full max-w-md">
+    <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-between p-6 font-sans">
+      <div className="w-full max-w-md my-auto py-4">
         <div className="text-center mb-10">
           <div className="inline-flex items-center justify-center w-20 h-20 bg-white rounded-[28px] text-slate-900 shadow-2xl shadow-slate-900/50 mb-6">
             <GraduationCap size={40} />
@@ -11291,6 +11294,94 @@ function AuthView({ onLogin }: { onLogin: (user: { email: string, name: string, 
           )}
         </motion.div>
       </div>
+
+      <footer className="w-full max-w-3xl mt-8 pt-6 border-t border-slate-800/80 text-slate-300">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+          <div>
+            <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.18em] mb-3">
+              Contactos
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <a
+                href="https://web.facebook.com/bernardo.adriano.2025"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700/70 hover:border-blue-500/50 transition-all text-xs font-bold text-slate-200 hover:text-white"
+              >
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#1877F2]/15 text-[#4599FF]">
+                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M22.675 0h-21.35C.597 0 0 .597 0 1.326v21.348C0 23.403.597 24 1.326 24h11.495v-9.294H9.691v-3.622h3.13V8.413c0-3.1 1.893-4.788 4.659-4.788 1.325 0 2.463.099 2.795.143v3.24l-1.918.001c-1.504 0-1.795.715-1.795 1.763v2.313h3.587l-.467 3.622h-3.12V24h6.116C23.403 24 24 23.403 24 22.674V1.326C24 .597 23.403 0 22.675 0z" />
+                  </svg>
+                </span>
+                <span>Facebook</span>
+                <ExternalLink size={12} className="text-slate-500 group-hover:text-blue-400 transition-colors" />
+              </a>
+
+              <a
+                href="https://wa.me/244932589955"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700/70 hover:border-emerald-500/50 transition-all text-xs font-bold text-slate-200 hover:text-white"
+              >
+                <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-[#25D366]/15 text-[#25D366]">
+                  <svg className="w-3.5 h-3.5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20.52 3.48A11.86 11.86 0 0012.06 0C5.47 0 .1 5.37.1 11.96c0 2.11.55 4.17 1.6 5.99L0 24l6.22-1.63a11.94 11.94 0 005.84 1.49h.01c6.59 0 11.96-5.37 11.96-11.96 0-3.19-1.24-6.19-3.51-8.42zM12.07 21.8h-.01a9.89 9.89 0 01-5.04-1.38l-.36-.21-3.69.97.99-3.6-.24-.37a9.88 9.88 0 01-1.52-5.25c0-5.47 4.45-9.92 9.93-9.92 2.65 0 5.14 1.03 7.01 2.91a9.86 9.86 0 012.91 7.01c0 5.47-4.46 9.92-9.98 9.92zm5.44-7.43c-.3-.15-1.76-.87-2.04-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.67-1.61-.92-2.21-.24-.58-.49-.5-.67-.51l-.57-.01c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.22 3.08c.15.2 2.1 3.21 5.09 4.5.71.31 1.27.49 1.7.63.72.23 1.37.2 1.88.12.57-.08 1.76-.72 2.01-1.42.25-.7.25-1.3.17-1.42-.07-.12-.27-.2-.57-.35z" />
+                  </svg>
+                </span>
+                <span>WhatsApp: 932589955</span>
+                <ExternalLink size={12} className="text-slate-500 group-hover:text-emerald-400 transition-colors" />
+              </a>
+            </div>
+          </div>
+
+          <div>
+            <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.18em] mb-3">
+              Outros serviços
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <a
+                href="https://kwanza-cobro-1ega.vercel.app/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700/70 hover:border-amber-500/50 transition-all"
+              >
+                <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-amber-500/15 text-amber-400 shrink-0">
+                  <Briefcase size={15} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-black text-slate-100 group-hover:text-white">
+                    <span>KwanzaCobro</span>
+                    <ExternalLink size={11} className="text-slate-500 group-hover:text-amber-400 transition-colors" />
+                  </div>
+                  <p className="text-[11px] font-medium text-slate-400 truncate">
+                    Gestão de dívidas empresariais
+                  </p>
+                </div>
+              </a>
+
+              <a
+                href="https://kwanzamarket-psi.vercel.app/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-slate-800/70 hover:bg-slate-800 border border-slate-700/70 hover:border-emerald-500/50 transition-all"
+              >
+                <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-emerald-500/15 text-emerald-400 shrink-0">
+                  <Store size={15} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-black text-slate-100 group-hover:text-white">
+                    <span>KwanzaMarket</span>
+                    <ExternalLink size={11} className="text-slate-500 group-hover:text-emerald-400 transition-colors" />
+                  </div>
+                  <p className="text-[11px] font-medium text-slate-400 truncate">
+                    Lojas online
+                  </p>
+                </div>
+              </a>
+            </div>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }
