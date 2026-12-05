@@ -10,7 +10,8 @@ import {
   SystemUser, 
   Announcement, 
   AuditLog,
-  AbsenceRecord
+  AbsenceRecord,
+  SchoolRecursoConfig
 } from './types';
 
 // Supabase configuration details with environment variable fallbacks for Netlify/Vite
@@ -307,6 +308,14 @@ CREATE TABLE IF NOT EXISTS faltas (
   updated_at TEXT
 );
 
+-- 16. Tabela: configuracoes_recurso (Disciplinas que vão ou não ao recurso por classe)
+CREATE TABLE IF NOT EXISTS configuracoes_recurso (
+  school_id TEXT PRIMARY KEY REFERENCES escolas(id) ON DELETE CASCADE,
+  levels JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT
+);
+
 -- ÍNDICES DE PERFORMANCE (Alta velocidade de consulta e integridade)
 CREATE INDEX IF NOT EXISTS idx_pautas_student ON pautas(student_id);
 CREATE INDEX IF NOT EXISTS idx_pautas_school ON pautas(school_id);
@@ -341,6 +350,7 @@ ALTER TABLE modelos_certificados ENABLE ROW LEVEL SECURITY;
 ALTER TABLE transferencias ENABLE ROW LEVEL SECURITY;
 ALTER TABLE calendario_exames ENABLE ROW LEVEL SECURITY;
 ALTER TABLE faltas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE configuracoes_recurso ENABLE ROW LEVEL SECURITY;
 
 -- OPÇÃO 1: POLÍTICAS DE ACESSO FLUIDO PARA MIGRACÃO / DESENVOLVIMENTO (ACTIVAS POR PADRÃO)
 -- 1. Políticas de Leitura (SELECT)
@@ -359,6 +369,7 @@ CREATE POLICY "Leitura geral para modelos_certificados" ON modelos_certificados 
 CREATE POLICY "Leitura geral para transferencias" ON transferencias FOR SELECT USING (true);
 CREATE POLICY "Leitura geral para calendario_exames" ON calendario_exames FOR SELECT USING (true);
 CREATE POLICY "Leitura geral para faltas" ON faltas FOR SELECT USING (true);
+CREATE POLICY "Leitura geral para configuracoes_recurso" ON configuracoes_recurso FOR SELECT USING (true);
 
 -- 2. Políticas de Escrita Segura (INSERT/UPDATE)
 CREATE POLICY "Escrita geral para escolas" ON escolas FOR INSERT WITH CHECK (true);
@@ -376,6 +387,7 @@ CREATE POLICY "Escrita geral para modelos_certificados" ON modelos_certificados 
 CREATE POLICY "Escrita geral para transferencias" ON transferencias FOR INSERT WITH CHECK (true);
 CREATE POLICY "Escrita geral para calendario_exames" ON calendario_exames FOR INSERT WITH CHECK (true);
 CREATE POLICY "Escrita geral para faltas" ON faltas FOR INSERT WITH CHECK (true);
+CREATE POLICY "Escrita geral para configuracoes_recurso" ON configuracoes_recurso FOR INSERT WITH CHECK (true);
 
 CREATE POLICY "Actualização geral para escolas" ON escolas FOR UPDATE USING (true) WITH CHECK (true);
 CREATE POLICY "Actualização geral para turmas" ON turmas FOR UPDATE USING (true) WITH CHECK (true);
@@ -392,6 +404,7 @@ CREATE POLICY "Actualização geral para modelos_certificados" ON modelos_certif
 CREATE POLICY "Actualização geral para transferencias" ON transferencias FOR UPDATE USING (true) WITH CHECK (true);
 CREATE POLICY "Actualização geral para calendario_exames" ON calendario_exames FOR UPDATE USING (true) WITH CHECK (true);
 CREATE POLICY "Actualização geral para faltas" ON faltas FOR UPDATE USING (true) WITH CHECK (true);
+CREATE POLICY "Actualização geral para configuracoes_recurso" ON configuracoes_recurso FOR UPDATE USING (true) WITH CHECK (true);
 
 -- 3. Proteção Contra Remoção (DELETE)
 CREATE POLICY "Remoção controlada de escolas" ON escolas FOR DELETE USING (true);
@@ -409,6 +422,7 @@ CREATE POLICY "Remoção controlada de modelos_certificados" ON modelos_certific
 CREATE POLICY "Remoção controlada de transferencias" ON transferencias FOR DELETE USING (true);
 CREATE POLICY "Remoção controlada de calendario_exames" ON calendario_exames FOR DELETE USING (true);
 CREATE POLICY "Remoção controlada de faltas" ON faltas FOR DELETE USING (true);
+CREATE POLICY "Remoção controlada de configuracoes_recurso" ON configuracoes_recurso FOR DELETE USING (true);
 
 
 -- ==================================================================================================
@@ -1609,5 +1623,59 @@ export async function deleteAbsenceFromSupabase(id: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Helpers resilientes para sincronização das disciplinas de recurso por escola/classe.
+ */
+export async function fetchRecursoConfigFromSupabase(schoolId: string): Promise<SchoolRecursoConfig | null> {
+  if (!schoolId || schoolId === 'all') return null;
+  try {
+    const { data, error } = await supabase
+      .from('configuracoes_recurso')
+      .select('*')
+      .eq('school_id', schoolId)
+      .maybeSingle();
+    if (error) {
+      if (!isMissingTableError(error)) {
+        console.warn('[Supabase] Aviso ao carregar configuração de recurso:', error.message);
+      }
+      return null;
+    }
+    if (!data) return null;
+    return {
+      schoolId: data.school_id,
+      levels: (data.levels && typeof data.levels === 'object') ? data.levels : {},
+      updatedAt: data.updated_at || new Date().toISOString(),
+      updatedBy: data.updated_by || 'Administrador'
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertRecursoConfigToSupabase(config: SchoolRecursoConfig): Promise<boolean> {
+  if (!config.schoolId || config.schoolId === 'all') return false;
+  try {
+    const { error } = await supabase.from('configuracoes_recurso').upsert(
+      {
+        school_id: config.schoolId,
+        levels: config.levels,
+        updated_at: config.updatedAt,
+        updated_by: config.updatedBy
+      },
+      { onConflict: 'school_id' }
+    );
+    if (error) {
+      if (!isMissingTableError(error)) {
+        console.warn('[Supabase] Aviso ao gravar configuração de recurso:', error.message);
+      }
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 
 

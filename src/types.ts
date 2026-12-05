@@ -296,4 +296,24 @@ export type CriteriaHistoryLog = {
   criteriaSnapshot: PedagogicalCriteria;
 };
 
+export type RecursoNonEligibleBehavior = 'ignore' | 'direct_fail';
+
+export type RecursoLevelConfig = {
+  level: string;
+  recursoSubjects: string[]; // Disciplinas que VÃO ao recurso
+  nonRecursoSubjects: string[]; // Disciplinas que NÃO levam ao recurso
+  nonEligibleBehavior: RecursoNonEligibleBehavior;
+  limitEnabled: boolean;
+  maxSubjectsAllowed: number;
+  minAccessGrade: number; // 0 = qualquer nota negativa vai ao recurso
+};
+
+export type SchoolRecursoConfig = {
+  schoolId: string;
+  levels: Record<string, RecursoLevelConfig>;
+  updatedAt: string;
+  updatedBy: string;
+};
+
+
 

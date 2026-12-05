@@ -28,18 +28,25 @@ import {
   Sparkles
 } from 'lucide-react';
 import { Class, Student, Grade, SchoolSettings, PedagogicalCriteria, CriteriaHistoryLog } from './types';
-import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { RecursoView } from './RecursoView';
 
 interface PedagogicalCriteriaViewProps {
   classes: Class[];
   students: Student[];
   grades: Grade[];
+  getGrade: (
+    studentId: string,
+    subjectId: string,
+    period: string,
+    type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3' | 'Exame' | 'REC'
+  ) => number;
   schoolSettings?: SchoolSettings;
   currentSchoolId?: string;
   currentUser: any;
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+  onAuditLog?: (action: string, details: string) => void;
 }
 
 const SUBSYSTEMS = [
@@ -154,10 +161,12 @@ export function PedagogicalCriteriaView({
   classes,
   students,
   grades,
+  getGrade,
   schoolSettings,
   currentSchoolId = 's1',
   currentUser,
-  showToast
+  showToast,
+  onAuditLog
 }: PedagogicalCriteriaViewProps) {
   const isManager = currentUser?.role === 'Administrador' || currentUser?.role === 'Super-Administrador' || currentUser?.role === 'Secretário' || !currentUser?.role;
   const targetSchoolId = (!currentSchoolId || currentSchoolId === 'all') ? (currentUser?.schoolId || 's1') : currentSchoolId;
@@ -237,7 +246,6 @@ export function PedagogicalCriteriaView({
   }, [classes, targetSchoolId]);
 
   const [simulationClassId, setSimulationClassId] = useState<string>(schoolClasses[0]?.id || classes[0]?.id || '');
-  const [recursoSearchTerm, setRecursoSearchTerm] = useState<string>('');
 
   useEffect(() => {
     if (!simulationClassId && schoolClasses.length > 0) {
@@ -479,62 +487,14 @@ export function PedagogicalCriteriaView({
     return students.filter(s => s.classId === simulationClass.id);
   }, [students, simulationClass]);
 
-  // Overall Students Eligible for Recurso across all school classes
-  const allRecursoAdmittedStudents = useMemo(() => {
-    const list: Array<{
-      student: Student;
-      classItem: Class;
-      average: number;
-      negativeSubjects: { subject: string; grade: number }[];
-    }> = [];
+  const scopedRecursoStudents = useMemo(() => {
+    const classIds = new Set(schoolClasses.map((c) => c.id));
+    return students.filter((st) => classIds.has(st.classId) || !st.schoolId || st.schoolId === targetSchoolId);
+  }, [students, schoolClasses, targetSchoolId]);
 
-    students.forEach(st => {
-      const c = classes.find(cls => cls.id === st.classId);
-      if (c && (!c.schoolId || c.schoolId === targetSchoolId)) {
-        const evaluation = evaluateStudentStatus(st, c);
-        if (evaluation.eligibleForRecurso) {
-          list.push({
-            student: st,
-            classItem: c,
-            average: evaluation.average,
-            negativeSubjects: evaluation.negativeSubjects
-          });
-        }
-      }
-    });
-
-    return list.filter(item => 
-      item.student.name.toLowerCase().includes(recursoSearchTerm.toLowerCase()) ||
-      item.classItem.name.toLowerCase().includes(recursoSearchTerm.toLowerCase()) ||
-      item.student.bi?.toLowerCase().includes(recursoSearchTerm.toLowerCase())
-    );
-  }, [students, classes, targetSchoolId, criteria, grades, recursoSearchTerm]);
-
-  // Export Recurso List to Excel
-  const exportRecursoExcel = () => {
-    if (allRecursoAdmittedStudents.length === 0) {
-      showToast('Não existem alunos admitidos a recurso no momento.', 'info');
-      return;
-    }
-
-    const data = allRecursoAdmittedStudents.map((item, idx) => ({
-      'Nº': idx + 1,
-      'Nome do Aluno': item.student.name,
-      'Nº de Processo / BI': item.student.bi || item.student.id,
-      'Turma': item.classItem.name,
-      'Classe': item.classItem.level,
-      'Média Anual': item.average,
-      'Disciplinas a Recurso': item.negativeSubjects.map(ns => `${ns.subject} (${ns.grade}v)`).join('; '),
-      'Situação': 'Admitido ao Exame de Recurso',
-      'Data Limite Inscrição': criteria.recurso.registrationDeadline
-    }));
-
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Alunos em Recurso');
-    XLSX.writeFile(wb, `Alunos_Admitidos_Recurso_${academicYear.replace('/', '_')}.xlsx`);
-    showToast('Lista de alunos em recurso exportada em Excel com sucesso!', 'success');
-  };
+  const scopedRecursoGrades = useMemo(() => {
+    return grades.filter((g) => !g.schoolId || g.schoolId === targetSchoolId);
+  }, [grades, targetSchoolId]);
 
   // Export PDF of Criteria Regulations
   const exportCriteriaPDF = () => {
@@ -580,7 +540,7 @@ export function PedagogicalCriteriaView({
   return (
     <div className="space-y-6 pb-12">
       {/* Top Header Card */}
-      <div className="bg-white rounded-3xl p-6 sm:p-8 border border-neutral-200 shadow-sm">
+      <div className="print:hidden bg-white rounded-3xl p-6 sm:p-8 border border-neutral-200 shadow-sm">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2">
             <div className="flex items-center gap-3">
@@ -791,7 +751,7 @@ export function PedagogicalCriteriaView({
       </div>
 
       {/* Navigation Tabs Bar */}
-      <div className="flex items-center gap-2 overflow-x-auto p-1.5 bg-neutral-100 rounded-2xl border border-neutral-200/80">
+      <div className="print:hidden flex items-center gap-2 overflow-x-auto p-1.5 bg-neutral-100 rounded-2xl border border-neutral-200/80">
         <button
           onClick={() => setActiveTab('aprovacao')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all whitespace-nowrap ${
@@ -849,12 +809,7 @@ export function PedagogicalCriteriaView({
           }`}
         >
           <Repeat size={16} className={activeTab === 'recurso' ? 'text-blue-600' : 'text-neutral-400'} />
-          <span>5. Exames de Recurso</span>
-          {allRecursoAdmittedStudents.length > 0 && (
-            <span className="px-2 py-0.5 bg-blue-100 text-blue-700 rounded-full text-[10px] font-black">
-              {allRecursoAdmittedStudents.length}
-            </span>
-          )}
+          <span>5. Gestão de Recursos</span>
         </button>
 
         <button
@@ -1532,292 +1487,222 @@ export function PedagogicalCriteriaView({
         </div>
       )}
 
-      {/* TAB CONTENT 5: EXAMES DE RECURSO */}
+      {/* TAB CONTENT 5: GESTÃO DE RECURSOS */}
       {activeTab === 'recurso' && (
         <div className="space-y-6">
-          <div className="bg-white rounded-3xl p-6 sm:p-8 border border-neutral-200 shadow-sm space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-neutral-100 pb-4">
+          <RecursoView
+            classes={schoolClasses}
+            students={scopedRecursoStudents}
+            grades={scopedRecursoGrades}
+            getGrade={getGrade}
+            schoolSettings={
+              schoolSettings || {
+                republica: 'República de Angola',
+                governoProvincia: '',
+                administracaoMunicipal: '',
+                direccaoMunicipal: 'Direcção Municipal da Educação',
+                nomeEscola: 'Instituição de Ensino',
+                anoLectivo: academicYear,
+                directorName: '',
+                subdirectorName: ''
+              }
+            }
+            currentSchoolId={targetSchoolId}
+            currentUser={currentUser}
+            showToast={showToast}
+            onAuditLog={onAuditLog}
+          />
+
+          <details className="print:hidden bg-white rounded-3xl border border-neutral-200 shadow-sm group">
+            <summary className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-6 sm:px-8 cursor-pointer list-none select-none">
               <div>
-                <h2 className="text-xl font-black text-neutral-900">Critérios Oficiais para Exames de Recurso</h2>
+                <h3 className="text-base font-black text-neutral-900">
+                  Calendário e Parâmetros Gerais do Regulamento de Recurso
+                </h3>
                 <p className="text-xs text-neutral-500 mt-0.5">
-                  Parametrização de notas de acesso, disciplinas elegíveis, fórmula de cálculo e calendário oficial
+                  Datas oficiais, fórmula de cálculo e intervalos incluídos no Regulamento Pedagógico (PDF)
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="px-3 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-bold">
-                  Elegibilidade Automática
-                </span>
-              </div>
-            </div>
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600">
+                <ChevronRight size={15} className="transition-transform group-open:rotate-90" />
+                <span>Expandir / Ocultar</span>
+              </span>
+            </summary>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-              <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
-                <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
-                  Nota Mínima de Acesso ao Recurso
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="number"
-                    disabled={!isManager}
-                    step="0.5"
-                    min="0"
-                    max="10"
-                    value={criteria.recurso.minAccessGrade}
-                    onChange={(e) => setCriteria({
-                      ...criteria,
-                      recurso: { ...criteria.recurso, minAccessGrade: Number(e.target.value) }
-                    })}
-                    className="w-24 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-black text-neutral-900 outline-none"
-                  />
-                  <span className="text-xs text-neutral-500 font-bold">valores</span>
-                </div>
-                <p className="text-[11px] text-neutral-500">
-                  Notas inferiores a este limite (ex: &lt; 7.00) causam reprovação directa sem direito a recurso.
-                </p>
-              </div>
-
-              <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
-                <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
-                  Nota Máxima de Acesso ao Recurso
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="number"
-                    disabled={!isManager}
-                    step="0.1"
-                    min="0"
-                    max="10"
-                    value={criteria.recurso.maxAccessGrade}
-                    onChange={(e) => setCriteria({
-                      ...criteria,
-                      recurso: { ...criteria.recurso, maxAccessGrade: Number(e.target.value) }
-                    })}
-                    className="w-24 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-black text-neutral-900 outline-none"
-                  />
-                  <span className="text-xs text-neutral-500 font-bold">valores</span>
-                </div>
-                <p className="text-[11px] text-neutral-500">
-                  Normalmente 9.4 valores (abaixo da média de aprovação de 10 valores).
-                </p>
-              </div>
-
-              <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
-                <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
-                  Máximo de Disciplinas a Recurso
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="number"
-                    disabled={!isManager}
-                    min="1"
-                    max="4"
-                    value={criteria.recurso.maxSubjectsAllowed}
-                    onChange={(e) => setCriteria({
-                      ...criteria,
-                      recurso: { ...criteria.recurso, maxSubjectsAllowed: Number(e.target.value) }
-                    })}
-                    className="w-24 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-black text-neutral-900 outline-none"
-                  />
-                  <span className="text-xs text-neutral-500 font-bold">disciplinas</span>
-                </div>
-                <p className="text-[11px] text-neutral-500">
-                  Alunos com mais de 2 negativas não são admitidos a exame de recurso.
-                </p>
-              </div>
-
-              <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
-                <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
-                  Nota Mínima p/ Aprovação
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="number"
-                    disabled={!isManager}
-                    step="0.5"
-                    min="0"
-                    max="20"
-                    value={criteria.recurso.minPassingGrade}
-                    onChange={(e) => setCriteria({
-                      ...criteria,
-                      recurso: { ...criteria.recurso, minPassingGrade: Number(e.target.value) }
-                    })}
-                    className="w-24 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-black text-neutral-900 outline-none"
-                  />
-                  <span className="text-xs text-neutral-500 font-bold">valores</span>
-                </div>
-                <p className="text-[11px] text-neutral-500">
-                  Classificação mínima na prova de recurso para transição de ano.
-                </p>
-              </div>
-            </div>
-
-            {/* Formula & Calendar */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
-              <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
-                <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
-                  Fórmula de Cálculo da Nota Final de Recurso
-                </label>
-                <select
-                  disabled={!isManager}
-                  value={criteria.recurso.finalGradeFormula}
-                  onChange={(e) => setCriteria({
-                    ...criteria,
-                    recurso: { ...criteria.recurso, finalGradeFormula: e.target.value as any }
-                  })}
-                  className="w-full px-3 py-2.5 bg-white border border-neutral-300 rounded-xl text-xs font-bold text-neutral-800 outline-none focus:border-blue-500"
-                >
-                  <option value="recurso_direct">Nota do Recurso Substitui a Nota Anual (se &gt;= 10)</option>
-                  <option value="ponderada_40_60">Média Ponderada: (40% Anual + 60% Recurso)</option>
-                  <option value="media_simples">Média Aritmética Simples: (Anual + Recurso) / 2</option>
-                </select>
-                <p className="text-[11px] text-neutral-500">
-                  Define como a classificação final da disciplina é registada na pauta de recurso.
-                </p>
-              </div>
-
-              <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
-                <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
-                  Calendário e Inscrição no Recurso
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <span className="text-[10px] text-neutral-500 block">Início:</span>
+            <div className="px-6 sm:px-8 pb-6 sm:pb-8 pt-2 border-t border-neutral-100 space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
+                  <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
+                    Nota Mínima de Acesso ao Recurso
+                  </label>
+                  <div className="flex items-center gap-3">
                     <input
-                      type="date"
+                      type="number"
                       disabled={!isManager}
-                      value={criteria.recurso.startDate}
+                      step="0.5"
+                      min="0"
+                      max="10"
+                      value={criteria.recurso.minAccessGrade}
                       onChange={(e) => setCriteria({
                         ...criteria,
-                        recurso: { ...criteria.recurso, startDate: e.target.value }
+                        recurso: { ...criteria.recurso, minAccessGrade: Number(e.target.value) }
                       })}
-                      className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-bold"
+                      className="w-24 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-black text-neutral-900 outline-none"
                     />
+                    <span className="text-xs text-neutral-500 font-bold">valores</span>
                   </div>
-                  <div>
-                    <span className="text-[10px] text-neutral-500 block">Término:</span>
+                  <p className="text-[11px] text-neutral-500">
+                    Notas inferiores a este limite (ex: &lt; 7.00) causam reprovação directa sem direito a recurso.
+                  </p>
+                </div>
+
+                <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
+                  <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
+                    Nota Máxima de Acesso ao Recurso
+                  </label>
+                  <div className="flex items-center gap-3">
                     <input
-                      type="date"
+                      type="number"
                       disabled={!isManager}
-                      value={criteria.recurso.endDate}
+                      step="0.1"
+                      min="0"
+                      max="10"
+                      value={criteria.recurso.maxAccessGrade}
                       onChange={(e) => setCriteria({
                         ...criteria,
-                        recurso: { ...criteria.recurso, endDate: e.target.value }
+                        recurso: { ...criteria.recurso, maxAccessGrade: Number(e.target.value) }
                       })}
-                      className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-bold"
+                      className="w-24 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-black text-neutral-900 outline-none"
                     />
+                    <span className="text-xs text-neutral-500 font-bold">valores</span>
                   </div>
-                  <div>
-                    <span className="text-[10px] text-neutral-500 block">Prazo Limite:</span>
+                  <p className="text-[11px] text-neutral-500">
+                    Normalmente 9.4 valores (abaixo da média de aprovação de 10 valores).
+                  </p>
+                </div>
+
+                <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
+                  <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
+                    Máximo de Disciplinas a Recurso
+                  </label>
+                  <div className="flex items-center gap-3">
                     <input
-                      type="date"
+                      type="number"
                       disabled={!isManager}
-                      value={criteria.recurso.registrationDeadline}
+                      min="1"
+                      max="4"
+                      value={criteria.recurso.maxSubjectsAllowed}
                       onChange={(e) => setCriteria({
                         ...criteria,
-                        recurso: { ...criteria.recurso, registrationDeadline: e.target.value }
+                        recurso: { ...criteria.recurso, maxSubjectsAllowed: Number(e.target.value) }
                       })}
-                      className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-bold"
+                      className="w-24 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-black text-neutral-900 outline-none"
                     />
+                    <span className="text-xs text-neutral-500 font-bold">disciplinas</span>
+                  </div>
+                  <p className="text-[11px] text-neutral-500">
+                    Alunos com mais de 2 negativas não são admitidos a exame de recurso.
+                  </p>
+                </div>
+
+                <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
+                  <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
+                    Nota Mínima p/ Aprovação
+                  </label>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="number"
+                      disabled={!isManager}
+                      step="0.5"
+                      min="0"
+                      max="20"
+                      value={criteria.recurso.minPassingGrade}
+                      onChange={(e) => setCriteria({
+                        ...criteria,
+                        recurso: { ...criteria.recurso, minPassingGrade: Number(e.target.value) }
+                      })}
+                      className="w-24 px-3 py-2 bg-white border border-neutral-300 rounded-xl text-sm font-black text-neutral-900 outline-none"
+                    />
+                    <span className="text-xs text-neutral-500 font-bold">valores</span>
+                  </div>
+                  <p className="text-[11px] text-neutral-500">
+                    Classificação mínima na prova de recurso para transição de ano.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
+                <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
+                  <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
+                    Fórmula de Cálculo da Nota Final de Recurso
+                  </label>
+                  <select
+                    disabled={!isManager}
+                    value={criteria.recurso.finalGradeFormula}
+                    onChange={(e) => setCriteria({
+                      ...criteria,
+                      recurso: { ...criteria.recurso, finalGradeFormula: e.target.value as any }
+                    })}
+                    className="w-full px-3 py-2.5 bg-white border border-neutral-300 rounded-xl text-xs font-bold text-neutral-800 outline-none focus:border-blue-500"
+                  >
+                    <option value="recurso_direct">Nota do Recurso Substitui a Nota Anual (se &gt;= 10)</option>
+                    <option value="ponderada_40_60">Média Ponderada: (40% Anual + 60% Recurso)</option>
+                    <option value="media_simples">Média Aritmética Simples: (Anual + Recurso) / 2</option>
+                  </select>
+                  <p className="text-[11px] text-neutral-500">
+                    Define como a classificação final da disciplina é registada na pauta de recurso.
+                  </p>
+                </div>
+
+                <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
+                  <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
+                    Calendário e Inscrição no Recurso
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <span className="text-[10px] text-neutral-500 block">Início:</span>
+                      <input
+                        type="date"
+                        disabled={!isManager}
+                        value={criteria.recurso.startDate}
+                        onChange={(e) => setCriteria({
+                          ...criteria,
+                          recurso: { ...criteria.recurso, startDate: e.target.value }
+                        })}
+                        className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-neutral-500 block">Término:</span>
+                      <input
+                        type="date"
+                        disabled={!isManager}
+                        value={criteria.recurso.endDate}
+                        onChange={(e) => setCriteria({
+                          ...criteria,
+                          recurso: { ...criteria.recurso, endDate: e.target.value }
+                        })}
+                        className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-neutral-500 block">Prazo Limite:</span>
+                      <input
+                        type="date"
+                        disabled={!isManager}
+                        value={criteria.recurso.registrationDeadline}
+                        onChange={(e) => setCriteria({
+                          ...criteria,
+                          recurso: { ...criteria.recurso, registrationDeadline: e.target.value }
+                        })}
+                        className="w-full p-2 bg-white border border-neutral-300 rounded-lg text-xs font-bold"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
-
-          {/* DYNAMIC LIST OF ADMITTED STUDENTS TO RECURSO */}
-          <div className="bg-white rounded-3xl p-6 sm:p-8 border border-neutral-200 shadow-sm space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-lg font-black text-neutral-900">
-                    Alunos Identificados Automaticamente para Exame de Recurso
-                  </h3>
-                  <span className="px-2.5 py-0.5 bg-blue-100 text-blue-800 rounded-full text-xs font-black">
-                    {allRecursoAdmittedStudents.length} Alunos
-                  </span>
-                </div>
-                <p className="text-xs text-neutral-500 mt-0.5">
-                  Com base no cruzamento das notas actuais com os critérios de recurso em vigor (Notas {criteria.recurso.minAccessGrade} a {criteria.recurso.maxAccessGrade})
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <div className="relative">
-                  <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-                  <input
-                    type="text"
-                    placeholder="Filtrar por nome ou turma..."
-                    value={recursoSearchTerm}
-                    onChange={(e) => setRecursoSearchTerm(e.target.value)}
-                    className="pl-9 pr-4 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold text-neutral-800 outline-none w-56 focus:w-64 transition-all"
-                  />
-                </div>
-
-                <button
-                  onClick={exportRecursoExcel}
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all"
-                >
-                  <Download size={14} />
-                  <span>Excel</span>
-                </button>
-              </div>
-            </div>
-
-            {allRecursoAdmittedStudents.length === 0 ? (
-              <div className="p-8 text-center bg-neutral-50 rounded-2xl border border-neutral-200/80">
-                <CheckCircle size={36} className="mx-auto text-emerald-500 mb-2" />
-                <p className="text-sm font-bold text-neutral-700">Nenhum aluno em situação de recurso identificado</p>
-                <p className="text-xs text-neutral-500 mt-1">
-                  Todos os alunos avaliados encontram-se ou aprovados ou ainda não possuem notas lançadas suficientes neste nível.
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto rounded-2xl border border-neutral-200">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-neutral-900 text-white font-black uppercase text-[10px] tracking-wider">
-                    <tr>
-                      <th className="py-3 px-4">Nº</th>
-                      <th className="py-3 px-4">Nome do Aluno</th>
-                      <th className="py-3 px-4">BI / Processo</th>
-                      <th className="py-3 px-4">Turma & Nível</th>
-                      <th className="py-3 px-4">Média Anual</th>
-                      <th className="py-3 px-4">Disciplinas a Recurso</th>
-                      <th className="py-3 px-4 text-center">Situação</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-neutral-100 font-medium">
-                    {allRecursoAdmittedStudents.map((item, idx) => (
-                      <tr key={item.student.id} className="hover:bg-blue-50/40 transition-colors">
-                        <td className="py-3 px-4 text-neutral-400 font-bold">{idx + 1}</td>
-                        <td className="py-3 px-4 font-bold text-neutral-900">{item.student.name}</td>
-                        <td className="py-3 px-4 text-neutral-600">{item.student.bi || item.student.id}</td>
-                        <td className="py-3 px-4 text-neutral-700">
-                          <span className="font-bold">{item.classItem.name}</span>
-                          <span className="text-[10px] text-neutral-400 block">{item.classItem.level}</span>
-                        </td>
-                        <td className="py-3 px-4 font-black text-neutral-900">{item.average} v</td>
-                        <td className="py-3 px-4">
-                          <div className="flex flex-wrap gap-1.5">
-                            {item.negativeSubjects.map((ns, i) => (
-                              <span key={i} className="px-2 py-0.5 bg-amber-100 text-amber-900 rounded-lg text-[10px] font-bold border border-amber-200">
-                                {ns.subject} ({ns.grade}v)
-                              </span>
-                            ))}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-100 text-blue-800 rounded-full text-[10px] font-black">
-                            <Repeat size={12} />
-                            Admitido ao Recurso
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+          </details>
         </div>
       )}
 

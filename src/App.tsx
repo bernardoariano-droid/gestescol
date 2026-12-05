@@ -1781,7 +1781,7 @@ export default function App() {
       calendar: { title: 'Calendário Escolar', subtitle: 'Planeamento de atividades e avaliações' },
       archive: { title: 'Arquivo Digital', subtitle: 'Armazenamento seguro de documentos' },
       audit: { title: 'Auditoria de Acesso', subtitle: 'Histórico de acções e registo de acessos' },
-      'pedagogical-criteria': { title: 'Configurações Pedagógicas', subtitle: 'Critérios de avaliação, aprovação, transição e exames' }
+      'pedagogical-criteria': { title: 'Configurações Pedagógicas', subtitle: 'Critérios de avaliação, aprovação, transição e gestão de recursos' }
     } as Record<View, { title: string, subtitle: string }>;
 
     const saved = localStorage.getItem('edugest_view_configs');
@@ -3687,13 +3687,15 @@ export default function App() {
               )}
               {activeView === 'pedagogical-criteria' && (
                 <PedagogicalCriteriaView
-                  classes={classes.length > 0 ? classes : filteredClasses}
-                  students={students.length > 0 ? students : filteredStudents}
-                  grades={grades}
+                  classes={filteredClasses}
+                  students={filteredStudents}
+                  grades={filteredGrades}
+                  getGrade={getGrade}
                   schoolSettings={schoolSettings}
                   currentSchoolId={currentSchoolId !== 'all' ? currentSchoolId : (currentUser?.schoolId || schools[0]?.id || 's1')}
                   currentUser={currentUser}
                   showToast={showToast}
+                  onAuditLog={(action, details) => logAuditEvent(action, details)}
                 />
               )}
           </div>
