@@ -76,6 +76,7 @@ import { CalendarView } from './CalendarView';
 import { ArchiveView } from './ArchiveView';
 import { PedagogicalCriteriaView } from './PedagogicalCriteriaView';
 import { PerformanceView } from './PerformanceView';
+import { AttendanceView } from './AttendanceView';
 import { PaymentModal } from './PaymentModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
@@ -101,9 +102,9 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
-import { Student, Class, Teacher, Payment, Grade, CertificateTemplate, TeacherAssignment, SystemUser, Expense, School, Announcement, AuditLog } from './types';
+import { Student, Class, Teacher, Payment, Grade, CertificateTemplate, TeacherAssignment, SystemUser, Expense, School, Announcement, AuditLog, AbsenceRecord } from './types';
 import { authService } from './auth';
-import { pushItemToSupabase, pushItemToSupabaseWithRetry, validateAndCleanSyncQueue, pullFromSupabase, SUPABASE_SQL_SCHEMA, testConnection, clearAllSupabaseData, performFullBackup, SUPABASE_URL, supabase, sendStudentEnrollmentToBackend, sendBulkStudentsToBackend, sendGradesToBackend } from './supabase';
+import { pushItemToSupabase, pushItemToSupabaseWithRetry, validateAndCleanSyncQueue, pullFromSupabase, SUPABASE_SQL_SCHEMA, testConnection, clearAllSupabaseData, performFullBackup, SUPABASE_URL, supabase, sendStudentEnrollmentToBackend, sendBulkStudentsToBackend, sendGradesToBackend, fetchAbsencesFromSupabase, upsertAbsenceToSupabase, deleteAbsenceFromSupabase } from './supabase';
 import { INITIAL_STUDENTS, INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_PAYMENTS, MONTHS, INITIAL_USERS, INITIAL_EXPENSES, INITIAL_SCHOOLS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK } from './constants';
 
 // Utility for tailwind classes
@@ -111,7 +112,7 @@ function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-type View = 'dashboard' | 'students' | 'academic' | 'performance' | 'finance' | 'teachers' | 'classes' | 'lists' | 'mini-pautas' | 'pauta-final' | 'boletim' | 'certificates' | 'settings' | 'users' | 'backup' | 'schools' | 'profile' | 'announcements' | 'calendar' | 'archive' | 'exams' | 'transfers' | 'audit' | 'pedagogical-criteria';
+type View = 'dashboard' | 'students' | 'academic' | 'performance' | 'attendance' | 'finance' | 'teachers' | 'classes' | 'lists' | 'mini-pautas' | 'pauta-final' | 'boletim' | 'certificates' | 'settings' | 'users' | 'backup' | 'schools' | 'profile' | 'announcements' | 'calendar' | 'archive' | 'exams' | 'transfers' | 'audit' | 'pedagogical-criteria';
 
 const LEVELS = ['Todos', 'Iniciação', '1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe', '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe', 'Etapa 1', 'Etapa 2', 'Etapa 3', 'Módulo 1', 'Módulo 2', 'Módulo 3', 'EJA'];
 
@@ -1062,6 +1063,14 @@ export default function App() {
     const saved = localStorage.getItem('edugest_grades');
     return saved ? JSON.parse(saved) : [];
   });
+  const [absences, setAbsences] = useState<AbsenceRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem('edugest_absences');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
   const [users, setUsers] = useState<SystemUser[]>(() => {
     const saved = localStorage.getItem('edugest_users');
     return saved ? JSON.parse(saved) : INITIAL_USERS;
@@ -1752,6 +1761,7 @@ export default function App() {
       students: { title: 'Alunos & Matrículas', subtitle: 'Gestão de matrículas e listagens' },
       academic: { title: 'Relatório Académico', subtitle: 'Controlo de pautas e aproveitamento' },
       performance: { title: 'Aproveitamento Escolar', subtitle: 'Mapa estatístico por trimestre, anual, turma e classe' },
+      attendance: { title: 'Faltas Diárias', subtitle: 'Registo e acompanhamento diário da assiduidade dos alunos' },
       finance: { title: 'Finanças', subtitle: 'Gestão de propinas e pagamentos' },
       teachers: { title: 'Professores', subtitle: 'Gestão do corpo docente' },
       classes: { title: 'Classes & Turmas', subtitle: 'Gestão de turmas e salas' },
@@ -1782,6 +1792,7 @@ export default function App() {
           ...defaultConfigs,
           ...parsed,
           performance: parsed.performance || defaultConfigs.performance,
+          attendance: parsed.attendance || defaultConfigs.attendance,
           'pedagogical-criteria': parsed['pedagogical-criteria'] || defaultConfigs['pedagogical-criteria']
         };
       } catch (e) {
@@ -1995,6 +2006,53 @@ export default function App() {
     if (!currentSchoolId || currentSchoolId === 'all') return grades;
     return grades.filter(g => (g.schoolId || 's1') === currentSchoolId);
   }, [grades, students, currentSchoolId, currentUser]);
+
+  // 6.1. Faltas Diárias: Professor vê turmas atribuídas; Administrador vê toda a escola (somente leitura)
+  useEffect(() => {
+    let active = true;
+    fetchAbsencesFromSupabase(currentSchoolId).then((cloudAbsences) => {
+      if (!active || !cloudAbsences || cloudAbsences.length === 0) return;
+      setAbsences((prev) => {
+        const map = new Map<string, AbsenceRecord>();
+        prev.forEach((a) => map.set(a.id, a));
+        cloudAbsences.forEach((ca) => {
+          const existing = map.get(ca.id);
+          if (!existing) {
+            map.set(ca.id, ca);
+          } else {
+            const cTime = ca.updatedAt || ca.createdAt || '';
+            const lTime = existing.updatedAt || existing.createdAt || '';
+            if (cTime >= lTime) map.set(ca.id, ca);
+          }
+        });
+        const merged = Array.from(map.values());
+        try {
+          localStorage.setItem('edugest_absences', JSON.stringify(merged));
+        } catch {
+          // ignore storage quota
+        }
+        return merged;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentSchoolId]);
+
+  const filteredAbsences = useMemo(() => {
+    if (currentUser?.role === 'Professor') {
+      const assigned = new Set<string>(currentUser.assignedClassIds || []);
+      (currentUser.assignments || []).forEach((a) => assigned.add(a.classId));
+      if (assigned.size === 0) return [];
+      return absences.filter((a) => assigned.has(a.classId));
+    }
+    if (currentUser?.role !== 'Super-Administrador') {
+      const targetSchool = currentUser?.schoolId || currentSchoolId;
+      return absences.filter((a) => (a.schoolId || 's1') === targetSchool);
+    }
+    if (!currentSchoolId || currentSchoolId === 'all') return absences;
+    return absences.filter((a) => (a.schoolId || 's1') === currentSchoolId);
+  }, [absences, currentSchoolId, currentUser]);
 
   // 7. Modelos: da escola do utilizador
   const filteredTemplates = useMemo(() => {
@@ -2278,6 +2336,107 @@ export default function App() {
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
 
   const [portalTeacher, setPortalTeacher] = useState<Teacher | null>(null);
+
+  const handleSaveAbsence = useCallback((record: AbsenceRecord) => {
+    const isTeacher = Boolean(portalTeacher) || currentUser?.role === 'Professor';
+    if (!isTeacher) {
+      showToast('Acesso de leitura: apenas professores podem registar ou justificar faltas.', 'error');
+      return;
+    }
+    if (portalTeacher) {
+      const allowed = new Set(portalTeacher.assignments.map((a) => a.classId));
+      if (!allowed.has(record.classId)) {
+        showToast('Sem permissão para registar faltas nesta turma.', 'error');
+        return;
+      }
+    } else if (currentUser?.role === 'Professor') {
+      const allowed = new Set<string>(currentUser.assignedClassIds || []);
+      (currentUser.assignments || []).forEach((a) => allowed.add(a.classId));
+      if (allowed.size > 0 && !allowed.has(record.classId)) {
+        showToast('Sem permissão para registar faltas nesta turma.', 'error');
+        return;
+      }
+    }
+
+    const targetSchoolId =
+      record.schoolId ||
+      portalTeacher?.schoolId ||
+      (currentSchoolId !== 'all' ? currentSchoolId : undefined) ||
+      currentUser?.schoolId ||
+      schools[0]?.id ||
+      's1';
+    const normalized: AbsenceRecord = { ...record, schoolId: targetSchoolId };
+
+    const prevExisting = absences.find((item) => item.id === normalized.id);
+    const actionLabel = prevExisting
+      ? prevExisting.status !== normalized.status
+        ? normalized.status === 'Justificada'
+          ? 'Justificar Falta'
+          : 'Reverter Justificação de Falta'
+        : 'Actualizar Falta'
+      : 'Registar Falta';
+
+    setAbsences((prev) => {
+      const exists = prev.some((item) => item.id === normalized.id);
+      const next = exists
+        ? prev.map((item) => (item.id === normalized.id ? normalized : item))
+        : [normalized, ...prev];
+      try {
+        localStorage.setItem('edugest_absences', JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+
+    upsertAbsenceToSupabase(normalized);
+    const stName = students.find((s) => s.id === normalized.studentId)?.name || normalized.studentId;
+    logAuditEvent(
+      actionLabel,
+      `${stName} · ${normalized.date} · ${normalized.subject} (${normalized.lessonsCount} tempo(s), ${normalized.status})`
+    );
+  }, [portalTeacher, currentUser, currentSchoolId, schools, students, absences]);
+
+  const handleDeleteAbsence = useCallback((id: string) => {
+    const isTeacher = Boolean(portalTeacher) || currentUser?.role === 'Professor';
+    if (!isTeacher) {
+      showToast('Acesso de leitura: apenas professores podem apagar faltas.', 'error');
+      return;
+    }
+
+    const target = absences.find((a) => a.id === id);
+    if (!target) return;
+
+    if (portalTeacher) {
+      const allowed = new Set(portalTeacher.assignments.map((a) => a.classId));
+      if (!allowed.has(target.classId)) {
+        showToast('Sem permissão para apagar faltas desta turma.', 'error');
+        return;
+      }
+    } else if (currentUser?.role === 'Professor') {
+      const allowed = new Set<string>(currentUser.assignedClassIds || []);
+      (currentUser.assignments || []).forEach((a) => allowed.add(a.classId));
+      if (allowed.size > 0 && !allowed.has(target.classId)) {
+        showToast('Sem permissão para apagar faltas desta turma.', 'error');
+        return;
+      }
+    }
+
+    setAbsences((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      try {
+        localStorage.setItem('edugest_absences', JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+
+    deleteAbsenceFromSupabase(id);
+    const stName = students.find((s) => s.id === target.studentId)?.name || target.studentId;
+    logAuditEvent('Apagar Falta', `Removeu falta de ${stName} (${target.date} · ${target.subject})`);
+    showToast('Falta apagada com sucesso.', 'info');
+  }, [portalTeacher, currentUser, absences, students]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -2669,6 +2828,7 @@ export default function App() {
     { id: 'teachers', label: 'Professores', icon: UserRound, roles: ['Administrador', 'Secretário'], group: 'Área Académica' },
     { id: 'classes', label: 'Classes & Turmas', icon: Layers, roles: ['Administrador', 'Secretário', 'Professor'], group: 'Área Académica' },
     { id: 'lists', label: 'Lançamento de Notas', icon: Check, roles: ['Administrador', 'Secretário', 'Professor'], group: 'Área Académica' },
+    { id: 'attendance', label: 'Faltas Diárias', icon: UserCheck, roles: ['Super-Administrador', 'Administrador', 'Professor'], group: 'Área Académica' },
     { id: 'exams', label: 'Exames', icon: BookOpen, roles: ['Administrador', 'Secretário', 'Professor'], group: 'Área Académica' },
     { id: 'mini-pautas', label: 'Mini Pautas', icon: FileSpreadsheet, roles: ['Administrador', 'Professor', 'Secretário'], group: 'Área Académica' },
     { id: 'pauta-final', label: 'Pautas Finais', icon: GraduationCap, roles: ['Administrador', 'Professor', 'Secretário'], group: 'Área Académica' },
@@ -2717,6 +2877,9 @@ export default function App() {
         }}
         onExportPDF={exportClassStudentListPDF}
         currentUser={currentUser}
+        absences={absences}
+        onSaveAbsence={handleSaveAbsence}
+        onDeleteAbsence={handleDeleteAbsence}
       />
     );
   }
@@ -3492,6 +3655,18 @@ export default function App() {
                   students={filteredStudents}
                   grades={filteredGrades}
                   getGrade={getGrade}
+                  schoolSettings={schoolSettings}
+                  currentUser={currentUser}
+                  showToast={showToast}
+                />
+              )}
+              {activeView === 'attendance' && (
+                <AttendanceView
+                  classes={filteredClasses}
+                  students={filteredStudents}
+                  absences={filteredAbsences}
+                  onSaveAbsence={handleSaveAbsence}
+                  onDeleteAbsence={handleDeleteAbsence}
                   schoolSettings={schoolSettings}
                   currentUser={currentUser}
                   showToast={showToast}
@@ -14058,7 +14233,10 @@ function TeacherPortalView({
   showToast,
   onLogout,
   onExportPDF,
-  currentUser
+  currentUser,
+  absences,
+  onSaveAbsence,
+  onDeleteAbsence
 }: { 
   teacher: Teacher, 
   students: Student[], 
@@ -14068,13 +14246,16 @@ function TeacherPortalView({
   getGrade: (studentId: string, subjectId: string, period: string, type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3') => number,
   schoolSettings: any,
   setSchoolSettings: (s: any) => void,
-  showToast: (m: string, t?: 'success' | 'error') => void,
+  showToast: (m: string, t?: 'success' | 'error' | 'info' | 'warning') => void,
   onLogout: () => void,
   onExportPDF?: (cls: Class, paperSize?: 'A4' | 'A3' | 'A5') => void,
   currentUser: any,
-  schoolName?: string
+  schoolName?: string,
+  absences: AbsenceRecord[],
+  onSaveAbsence: (record: AbsenceRecord) => void,
+  onDeleteAbsence: (id: string) => void
 }) {
-  const [activeTab, setActiveTab] = useState<'notas' | 'listas' | 'mini-pauta' | 'pauta'>('notas');
+  const [activeTab, setActiveTab] = useState<'notas' | 'faltas' | 'listas' | 'mini-pauta' | 'pauta'>('notas');
   const [selectedAssignment, setSelectedAssignment] = useState<TeacherAssignment | null>(teacher.assignments[0] || null);
   const [selectedPeriod, setSelectedPeriod] = useState<Grade['period']>('1º Trimestre');
   
@@ -14140,7 +14321,7 @@ function TeacherPortalView({
         </div>
 
         <div className="flex items-center gap-2 overflow-x-auto pb-2 sm:pb-0 hide-scrollbar">
-          {(['notas', 'listas', 'mini-pauta', 'pauta'] as const).map(tab => (
+          {(['notas', 'faltas', 'listas', 'mini-pauta', 'pauta'] as const).map(tab => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -14152,6 +14333,7 @@ function TeacherPortalView({
               )}
             >
               {tab === 'notas' ? 'Lançar Notas' :
+               tab === 'faltas' ? 'Faltas Diárias' :
                tab === 'listas' ? 'Listas da Turma' :
                tab === 'mini-pauta' ? 'Mini Pautas' : 'Pautas'}
             </button>
@@ -14168,6 +14350,20 @@ function TeacherPortalView({
       </header>
 
       <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full space-y-8">
+        {activeTab === 'faltas' && (
+          <AttendanceView
+            classes={teacherClasses}
+            students={students}
+            absences={absences}
+            onSaveAbsence={onSaveAbsence}
+            onDeleteAbsence={onDeleteAbsence}
+            schoolSettings={schoolSettings}
+            currentUser={currentUser}
+            portalTeacher={teacher}
+            showToast={showToast}
+          />
+        )}
+
         {activeTab === 'listas' && (
           <ListsView 
             classes={teacherClasses} 

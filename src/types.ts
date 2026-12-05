@@ -70,6 +70,28 @@ export type Grade = {
   schoolId?: string;
 };
 
+export type AbsenceStatus = 'Injustificada' | 'Justificada';
+
+export type AbsenceRecord = {
+  id: string;
+  studentId: string;
+  classId: string;
+  subject: string;
+  date: string; // YYYY-MM-DD
+  period: '1º Trimestre' | '2º Trimestre' | '3º Trimestre';
+  lessonsCount: number;
+  status: AbsenceStatus;
+  justificationReason?: string;
+  justifiedAt?: string;
+  justifiedBy?: string;
+  notes?: string;
+  teacherId?: string;
+  teacherName: string;
+  schoolId?: string;
+  createdAt: string;
+  updatedAt?: string;
+};
+
 export type Payment = {
   id: string;
   studentId: string;

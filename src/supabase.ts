@@ -9,7 +9,8 @@ import {
   Expense, 
   SystemUser, 
   Announcement, 
-  AuditLog 
+  AuditLog,
+  AbsenceRecord
 } from './types';
 
 // Supabase configuration details with environment variable fallbacks for Netlify/Vite
@@ -285,6 +286,27 @@ CREATE TABLE IF NOT EXISTS calendario_exames (
   created_at TIMESTAMP WITH TIME ZONE DEFAULT TIMEZONE('utc', NOW())
 );
 
+-- 15. Tabela: faltas (Registo Diário de Faltas)
+CREATE TABLE IF NOT EXISTS faltas (
+  id TEXT PRIMARY KEY,
+  student_id TEXT NOT NULL REFERENCES alunos(id) ON DELETE CASCADE,
+  class_id TEXT NOT NULL REFERENCES turmas(id) ON DELETE CASCADE,
+  subject TEXT NOT NULL,
+  date TEXT NOT NULL,
+  period TEXT NOT NULL DEFAULT '1º Trimestre',
+  lessons_count INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'Injustificada',
+  justification_reason TEXT,
+  justified_at TEXT,
+  justified_by TEXT,
+  notes TEXT,
+  teacher_id TEXT,
+  teacher_name TEXT NOT NULL,
+  school_id TEXT REFERENCES escolas(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  updated_at TEXT
+);
+
 -- ÍNDICES DE PERFORMANCE (Alta velocidade de consulta e integridade)
 CREATE INDEX IF NOT EXISTS idx_pautas_student ON pautas(student_id);
 CREATE INDEX IF NOT EXISTS idx_pautas_school ON pautas(school_id);
@@ -299,6 +321,9 @@ CREATE INDEX IF NOT EXISTS idx_despesas_school ON despesas(school_id);
 CREATE INDEX IF NOT EXISTS idx_utilizadores_email ON utilizadores(email);
 CREATE INDEX IF NOT EXISTS idx_utilizadores_school ON utilizadores(school_id);
 CREATE INDEX IF NOT EXISTS idx_transferencias_student ON transferencias(student_id);
+CREATE INDEX IF NOT EXISTS idx_faltas_student ON faltas(student_id);
+CREATE INDEX IF NOT EXISTS idx_faltas_class_date ON faltas(class_id, date);
+CREATE INDEX IF NOT EXISTS idx_faltas_school ON faltas(school_id);
 
 -- CONFIGURAÇÃO DE SEGURANÇA (RLS - ROW LEVEL SECURITY)
 ALTER TABLE escolas ENABLE ROW LEVEL SECURITY;
@@ -315,6 +340,7 @@ ALTER TABLE configuracoes_escola ENABLE ROW LEVEL SECURITY;
 ALTER TABLE modelos_certificados ENABLE ROW LEVEL SECURITY;
 ALTER TABLE transferencias ENABLE ROW LEVEL SECURITY;
 ALTER TABLE calendario_exames ENABLE ROW LEVEL SECURITY;
+ALTER TABLE faltas ENABLE ROW LEVEL SECURITY;
 
 -- OPÇÃO 1: POLÍTICAS DE ACESSO FLUIDO PARA MIGRACÃO / DESENVOLVIMENTO (ACTIVAS POR PADRÃO)
 -- 1. Políticas de Leitura (SELECT)
@@ -332,6 +358,7 @@ CREATE POLICY "Leitura geral para configuracoes_escola" ON configuracoes_escola 
 CREATE POLICY "Leitura geral para modelos_certificados" ON modelos_certificados FOR SELECT USING (true);
 CREATE POLICY "Leitura geral para transferencias" ON transferencias FOR SELECT USING (true);
 CREATE POLICY "Leitura geral para calendario_exames" ON calendario_exames FOR SELECT USING (true);
+CREATE POLICY "Leitura geral para faltas" ON faltas FOR SELECT USING (true);
 
 -- 2. Políticas de Escrita Segura (INSERT/UPDATE)
 CREATE POLICY "Escrita geral para escolas" ON escolas FOR INSERT WITH CHECK (true);
@@ -348,6 +375,7 @@ CREATE POLICY "Escrita geral para configuracoes_escola" ON configuracoes_escola 
 CREATE POLICY "Escrita geral para modelos_certificados" ON modelos_certificados FOR INSERT WITH CHECK (true);
 CREATE POLICY "Escrita geral para transferencias" ON transferencias FOR INSERT WITH CHECK (true);
 CREATE POLICY "Escrita geral para calendario_exames" ON calendario_exames FOR INSERT WITH CHECK (true);
+CREATE POLICY "Escrita geral para faltas" ON faltas FOR INSERT WITH CHECK (true);
 
 CREATE POLICY "Actualização geral para escolas" ON escolas FOR UPDATE USING (true) WITH CHECK (true);
 CREATE POLICY "Actualização geral para turmas" ON turmas FOR UPDATE USING (true) WITH CHECK (true);
@@ -363,6 +391,7 @@ CREATE POLICY "Actualização geral para configuracoes_escola" ON configuracoes_
 CREATE POLICY "Actualização geral para modelos_certificados" ON modelos_certificados FOR UPDATE USING (true) WITH CHECK (true);
 CREATE POLICY "Actualização geral para transferencias" ON transferencias FOR UPDATE USING (true) WITH CHECK (true);
 CREATE POLICY "Actualização geral para calendario_exames" ON calendario_exames FOR UPDATE USING (true) WITH CHECK (true);
+CREATE POLICY "Actualização geral para faltas" ON faltas FOR UPDATE USING (true) WITH CHECK (true);
 
 -- 3. Proteção Contra Remoção (DELETE)
 CREATE POLICY "Remoção controlada de escolas" ON escolas FOR DELETE USING (true);
@@ -379,6 +408,7 @@ CREATE POLICY "Remoção controlada de configuracoes_escola" ON configuracoes_es
 CREATE POLICY "Remoção controlada de modelos_certificados" ON modelos_certificados FOR DELETE USING (true);
 CREATE POLICY "Remoção controlada de transferencias" ON transferencias FOR DELETE USING (true);
 CREATE POLICY "Remoção controlada de calendario_exames" ON calendario_exames FOR DELETE USING (true);
+CREATE POLICY "Remoção controlada de faltas" ON faltas FOR DELETE USING (true);
 
 
 -- ==================================================================================================
@@ -1481,4 +1511,103 @@ export async function sendGradesToBackend(grades: any[]): Promise<boolean> {
   // Fallback seguro
   return await pushItemToSupabase({ type: 'ACTUALIZAR_NOTAS', data: grades });
 }
+
+/**
+ * Helpers resilientes para sincronização de faltas diárias com a tabela `faltas` no Supabase.
+ * Caso a tabela ainda não exista no servidor, degradam silenciosamente mantendo persistência local.
+ */
+function isMissingTableError(error: any): boolean {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+  return code === '42P01' || code === 'PGRST205' || msg.includes('could not find the table') || msg.includes('does not exist');
+}
+
+export async function fetchAbsencesFromSupabase(schoolId?: string): Promise<AbsenceRecord[] | null> {
+  try {
+    let query = supabase.from('faltas').select('*').order('date', { ascending: false });
+    if (schoolId && schoolId !== 'all') {
+      query = query.eq('school_id', schoolId);
+    }
+    const { data, error } = await query;
+    if (error) {
+      if (!isMissingTableError(error)) {
+        console.warn('[Supabase] Aviso ao carregar faltas:', error.message);
+      }
+      return null;
+    }
+    if (!Array.isArray(data)) return null;
+    return data.map((row: any): AbsenceRecord => ({
+      id: row.id,
+      studentId: row.student_id,
+      classId: row.class_id,
+      subject: row.subject,
+      date: row.date,
+      period: row.period || '1º Trimestre',
+      lessonsCount: Number(row.lessons_count) || 1,
+      status: row.status === 'Justificada' ? 'Justificada' : 'Injustificada',
+      justificationReason: row.justification_reason || undefined,
+      justifiedAt: row.justified_at || undefined,
+      justifiedBy: row.justified_by || undefined,
+      notes: row.notes || undefined,
+      teacherId: row.teacher_id || undefined,
+      teacherName: row.teacher_name || 'Professor',
+      schoolId: row.school_id || undefined,
+      createdAt: row.created_at || new Date().toISOString(),
+      updatedAt: row.updated_at || undefined
+    }));
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertAbsenceToSupabase(record: AbsenceRecord): Promise<boolean> {
+  try {
+    const payload = {
+      id: record.id,
+      student_id: record.studentId,
+      class_id: record.classId,
+      subject: record.subject,
+      date: record.date,
+      period: record.period,
+      lessons_count: record.lessonsCount,
+      status: record.status,
+      justification_reason: record.justificationReason || null,
+      justified_at: record.justifiedAt || null,
+      justified_by: record.justifiedBy || null,
+      notes: record.notes || null,
+      teacher_id: record.teacherId || null,
+      teacher_name: record.teacherName,
+      school_id: record.schoolId || null,
+      created_at: record.createdAt,
+      updated_at: record.updatedAt || new Date().toISOString()
+    };
+    const { error } = await supabase.from('faltas').upsert(payload, { onConflict: 'id' });
+    if (error) {
+      if (!isMissingTableError(error)) {
+        console.warn('[Supabase] Aviso ao gravar falta:', error.message);
+      }
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteAbsenceFromSupabase(id: string): Promise<boolean> {
+  try {
+    const { error } = await supabase.from('faltas').delete().eq('id', id);
+    if (error) {
+      if (!isMissingTableError(error)) {
+        console.warn('[Supabase] Aviso ao eliminar falta:', error.message);
+      }
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 
