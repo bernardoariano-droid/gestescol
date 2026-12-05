@@ -690,9 +690,27 @@ export function PedagogicalCriteriaView({
                 <option value="10ª Classe">10ª Classe</option>
                 <option value="11ª Classe">11ª Classe</option>
                 <option value="12ª Classe">12ª Classe (Terminal)</option>
+                <option value="13ª Classe">13ª Classe (Terminal)</option>
+                <option value="Etapa 1">Etapa 1 (EJA)</option>
+                <option value="Etapa 2">Etapa 2 (EJA)</option>
+                <option value="Etapa 3">Etapa 3 (EJA)</option>
                 <option value="Módulo 1">Módulo 1 (EJA)</option>
                 <option value="Módulo 2">Módulo 2 (EJA)</option>
                 <option value="Módulo 3">Módulo 3 (EJA)</option>
+                <option value="EJA">EJA</option>
+                {(schoolSettings?.customLevels || [])
+                  .filter(
+                    (lv) =>
+                      ![
+                        'Iniciação',
+                        '1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe',
+                        '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe',
+                        'Etapa 1', 'Etapa 2', 'Etapa 3', 'Módulo 1', 'Módulo 2', 'Módulo 3', 'EJA'
+                      ].includes(lv)
+                  )
+                  .map((lv) => (
+                    <option key={lv} value={lv}>{lv}</option>
+                  ))}
               </select>
             </div>
 
@@ -1511,6 +1529,7 @@ export function PedagogicalCriteriaView({
             currentUser={currentUser}
             showToast={showToast}
             onAuditLog={onAuditLog}
+            preferredLevel={levelOrClass !== 'Todas as Classes do Nível' ? levelOrClass : undefined}
           />
 
           <details className="print:hidden bg-white rounded-3xl border border-neutral-200 shadow-sm group">
@@ -1699,6 +1718,46 @@ export function PedagogicalCriteriaView({
                       />
                     </div>
                   </div>
+                </div>
+              </div>
+
+              <div className="p-5 bg-neutral-50 rounded-2xl border border-neutral-200 space-y-3">
+                <label className="block text-xs font-black text-neutral-700 uppercase tracking-wider">
+                  Classes Elegíveis a Exame de Recurso (Regulamento)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    'Iniciação',
+                    '1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe',
+                    '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe',
+                    'Etapa 1', 'Etapa 2', 'Etapa 3', 'Módulo 1', 'Módulo 2', 'Módulo 3', 'EJA'
+                  ].map((cls) => {
+                    const isChecked = (criteria.recurso.eligibleClasses || []).includes(cls);
+                    return (
+                      <button
+                        key={cls}
+                        type="button"
+                        disabled={!isManager}
+                        onClick={() => {
+                          const current = criteria.recurso.eligibleClasses || [];
+                          const next = isChecked
+                            ? current.filter((item) => item !== cls)
+                            : [...current, cls];
+                          setCriteria({
+                            ...criteria,
+                            recurso: { ...criteria.recurso, eligibleClasses: next }
+                          });
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                          isChecked
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-neutral-600 border-neutral-200 hover:border-neutral-400'
+                        } disabled:opacity-60`}
+                      >
+                        {cls}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>

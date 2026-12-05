@@ -113,6 +113,7 @@ interface RecursoViewProps {
   currentUser: SystemUser | null;
   showToast?: (message: string, type: 'success' | 'error' | 'info' | 'warning') => void;
   onAuditLog?: (action: string, details: string) => void;
+  preferredLevel?: string;
 }
 
 const LEVEL_ORDER = [
@@ -139,9 +140,16 @@ const LEVEL_ORDER = [
   'EJA'
 ];
 
+function normalizeLevelLabel(level: string = ''): string {
+  const t = level.trim();
+  const match = t.match(/^(\d{1,2})\s*[ªaºo]\s*(classe)?$/i);
+  if (match) return `${match[1]}ª Classe`;
+  return t;
+}
+
 function sortLevels(a: string, b: string): number {
-  const ia = LEVEL_ORDER.findIndex((l) => l.toLowerCase() === a.trim().toLowerCase());
-  const ib = LEVEL_ORDER.findIndex((l) => l.toLowerCase() === b.trim().toLowerCase());
+  const ia = LEVEL_ORDER.findIndex((l) => l.toLowerCase() === normalizeLevelLabel(a).toLowerCase());
+  const ib = LEVEL_ORDER.findIndex((l) => l.toLowerCase() === normalizeLevelLabel(b).toLowerCase());
   if (ia !== -1 && ib !== -1) return ia - ib;
   if (ia !== -1) return -1;
   if (ib !== -1) return 1;
@@ -188,7 +196,7 @@ function getSubjectsByLevel(level: string, course?: string): string[] {
       'Educação Laboral'
     ];
   }
-  if (level.match(/^(10ª|11ª|12ª) Classe/)) {
+  if (normalizeLevelLabel(level).match(/^(10ª|11ª|12ª|13ª)\s*Classe/i)) {
     const commonCore = [
       'Língua Portuguesa',
       'Língua Estrangeira (Inglês)',
@@ -385,7 +393,8 @@ export function RecursoView({
   currentSchoolId,
   currentUser,
   showToast,
-  onAuditLog
+  onAuditLog,
+  preferredLevel
 }: RecursoViewProps) {
   // ONLY Administrador and Super-Administrador can configure which subjects go to recurso
   const isAdmin = currentUser?.role === 'Administrador' || currentUser?.role === 'Super-Administrador';
@@ -425,20 +434,24 @@ export function RecursoView({
     });
   }, [classes, currentUser]);
 
-  const availableLevels = useMemo(() => {
-    const set = new Set<string>();
-    scopedClasses.forEach((c) => set.add(c.level));
-    return Array.from(set).sort(sortLevels);
+  const classCountByLevel = useMemo(() => {
+    const map = new Map<string, number>();
+    scopedClasses.forEach((c) => {
+      const key = normalizeLevelLabel(c.level);
+      map.set(key, (map.get(key) || 0) + 1);
+    });
+    return map;
   }, [scopedClasses]);
 
   // All distinct subjects per level from school's classes
   const subjectsByLevelMap = useMemo(() => {
     const map = new Map<string, string[]>();
     scopedClasses.forEach((cls) => {
-      const list = map.get(cls.level) || [];
+      const key = normalizeLevelLabel(cls.level);
+      const list = map.get(key) || [];
       const set = new Set(list);
       getSubjectsForClass(cls).forEach((s) => set.add(s));
-      map.set(cls.level, Array.from(set));
+      map.set(key, Array.from(set));
     });
     return map;
   }, [scopedClasses]);
@@ -465,7 +478,54 @@ export function RecursoView({
   // Draft config for editing in Configurar tab
   const [draftLevels, setDraftLevels] = useState<Record<string, RecursoLevelConfig>>(() => savedConfig.levels);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
-  const [configSelectedLevel, setConfigSelectedLevel] = useState<string>(() => availableLevels[0] || '');
+  const [showOnlyActiveLevels, setShowOnlyActiveLevels] = useState(false);
+
+  // Full list of configurable levels (always includes 12ª Classe and all official Angolan levels)
+  const configLevels = useMemo(() => {
+    const set = new Set<string>(LEVEL_ORDER);
+    (schoolSettings.customLevels || []).forEach((lv) => {
+      const n = normalizeLevelLabel(lv);
+      if (n) set.add(n);
+    });
+    scopedClasses.forEach((c) => {
+      const n = normalizeLevelLabel(c.level);
+      if (n) set.add(n);
+    });
+    Object.keys(savedConfig.levels || {}).forEach((lv) => {
+      const n = normalizeLevelLabel(lv);
+      if (n) set.add(n);
+    });
+    Object.keys(draftLevels || {}).forEach((lv) => {
+      const n = normalizeLevelLabel(lv);
+      if (n) set.add(n);
+    });
+    return Array.from(set).sort(sortLevels);
+  }, [scopedClasses, schoolSettings.customLevels, savedConfig.levels, draftLevels]);
+
+  const activeSchoolLevels = useMemo(() => {
+    const set = new Set<string>();
+    scopedClasses.forEach((c) => {
+      const n = normalizeLevelLabel(c.level);
+      if (n) set.add(n);
+    });
+    return Array.from(set).sort(sortLevels);
+  }, [scopedClasses]);
+
+  // Filter dropdown levels: for Professors, keep assigned classes; for Admins/Secretários, show all official + school levels
+  const availableLevels = useMemo(() => {
+    if (currentUser?.role === 'Professor') return activeSchoolLevels;
+    return configLevels;
+  }, [currentUser?.role, activeSchoolLevels, configLevels]);
+
+  const displayedConfigLevels = useMemo(() => {
+    if (showOnlyActiveLevels && activeSchoolLevels.length > 0) return activeSchoolLevels;
+    return configLevels;
+  }, [showOnlyActiveLevels, activeSchoolLevels, configLevels]);
+
+  const [configSelectedLevel, setConfigSelectedLevel] = useState<string>(() => {
+    if (preferredLevel) return normalizeLevelLabel(preferredLevel);
+    return activeSchoolLevels[0] || configLevels[0] || '1ª Classe';
+  });
   const [customSubjectInput, setCustomSubjectInput] = useState('');
   const [copyTargetLevel, setCopyTargetLevel] = useState('');
 
@@ -510,17 +570,30 @@ export function RecursoView({
   }, [effectiveSchoolId]);
 
   useEffect(() => {
-    if (availableLevels.length > 0 && !availableLevels.includes(configSelectedLevel)) {
-      setConfigSelectedLevel(availableLevels[0]);
+    if (preferredLevel) {
+      const norm = normalizeLevelLabel(preferredLevel);
+      if (configLevels.includes(norm)) {
+        setConfigSelectedLevel(norm);
+        setLevelFilter(norm);
+        setClassFilter('Todas');
+        return;
+      }
     }
-  }, [availableLevels, configSelectedLevel]);
+  }, [preferredLevel, configLevels]);
+
+  useEffect(() => {
+    if (configLevels.length > 0 && !configLevels.includes(configSelectedLevel)) {
+      setConfigSelectedLevel(activeSchoolLevels[0] || configLevels[0]);
+    }
+  }, [configLevels, activeSchoolLevels, configSelectedLevel]);
 
   // Helper to resolve effective rule for any level
   const getLevelRule = useMemo(() => {
     return (level: string, source: Record<string, RecursoLevelConfig> = savedConfig.levels): RecursoLevelConfig => {
-      const knownSubjects = subjectsByLevelMap.get(level) || getSubjectsByLevel(level);
-      const stored = source[level];
-      if (!stored) return buildDefaultLevelConfig(level, knownSubjects);
+      const normLevel = normalizeLevelLabel(level);
+      const knownSubjects = subjectsByLevelMap.get(normLevel) || getSubjectsByLevel(normLevel);
+      const stored = source[normLevel] || source[level];
+      if (!stored) return buildDefaultLevelConfig(normLevel, knownSubjects);
 
       const nonSet = new Set(stored.nonRecursoSubjects || []);
       const recSet = new Set(stored.recursoSubjects || []);
@@ -603,7 +676,7 @@ export function RecursoView({
     const sourceRule = getLevelRule(configSelectedLevel, draftLevels);
     const nonSet = new Set(sourceRule.nonRecursoSubjects);
     const targets = copyTargetLevel === '__ALL__'
-      ? availableLevels.filter((l) => l !== configSelectedLevel)
+      ? configLevels.filter((l) => l !== configSelectedLevel)
       : [copyTargetLevel];
 
     setDraftLevels((prev) => {
@@ -647,12 +720,13 @@ export function RecursoView({
       return;
     }
     const normalizedLevels: Record<string, RecursoLevelConfig> = {};
-    availableLevels.forEach((lvl) => {
+    const levelsToPersist = new Set<string>([
+      ...activeSchoolLevels,
+      ...Object.keys(draftLevels).map(normalizeLevelLabel),
+      ...(configSelectedLevel ? [normalizeLevelLabel(configSelectedLevel)] : [])
+    ]);
+    levelsToPersist.forEach((lvl) => {
       normalizedLevels[lvl] = getLevelRule(lvl, draftLevels);
-    });
-    // Also preserve any stored rules for levels temporarily without classes
-    Object.keys(draftLevels).forEach((lvl) => {
-      if (!normalizedLevels[lvl]) normalizedLevels[lvl] = draftLevels[lvl];
     });
 
     const nextConfig: SchoolRecursoConfig = {
@@ -712,7 +786,7 @@ export function RecursoView({
   const classOptionsForFilter = useMemo(
     () =>
       scopedClasses.filter((c) => {
-        if (levelFilter !== 'Todos' && c.level !== levelFilter) return false;
+        if (levelFilter !== 'Todos' && normalizeLevelLabel(c.level) !== normalizeLevelLabel(levelFilter)) return false;
         if (shiftFilter !== 'Todos' && c.shift !== shiftFilter) return false;
         return true;
       }),
@@ -1302,7 +1376,9 @@ export function RecursoView({
         }));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(failedExport), 'Reprovados');
 
-      const cfgExport = availableLevels.map((lvl) => {
+      const cfgExport = configLevels
+        .filter((lvl) => activeSchoolLevels.includes(lvl) || Boolean(savedConfig.levels[lvl]))
+        .map((lvl) => {
         const rule = getLevelRule(lvl, savedConfig.levels);
         return {
           Classe: lvl,
@@ -1582,7 +1658,7 @@ export function RecursoView({
     if (!configSelectedLevel || !activeDraftRule) return [];
     return Array.from(
       new Set([
-        ...(subjectsByLevelMap.get(configSelectedLevel) || []),
+        ...(subjectsByLevelMap.get(normalizeLevelLabel(configSelectedLevel)) || getSubjectsByLevel(configSelectedLevel)),
         ...activeDraftRule.recursoSubjects,
         ...activeDraftRule.nonRecursoSubjects
       ])
@@ -2365,25 +2441,55 @@ export function RecursoView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Level Selector Sidebar */}
             <div className="lg:col-span-4 bg-white border border-neutral-200 rounded-2xl overflow-hidden h-fit">
-              <div className="px-5 py-3.5 border-b border-neutral-100">
-                <h3 className="text-sm font-bold text-neutral-900">Classes da Escola</h3>
-                <p className="text-xs text-neutral-500 mt-0.5">Seleccione uma classe para configurar</p>
+              <div className="px-5 py-3.5 border-b border-neutral-100 flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-neutral-900">Classes</h3>
+                  <p className="text-xs text-neutral-500 mt-0.5">Seleccione uma classe para configurar</p>
+                </div>
+                {activeSchoolLevels.length > 0 && (
+                  <div className="inline-flex items-center p-0.5 bg-neutral-100 rounded-lg text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setShowOnlyActiveLevels(false)}
+                      className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                        !showOnlyActiveLevels ? 'bg-white text-neutral-900 shadow-sm' : 'text-neutral-500 hover:text-neutral-800'
+                      }`}
+                    >
+                      Todas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowOnlyActiveLevels(true)}
+                      className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+                        showOnlyActiveLevels ? 'bg-white text-neutral-900 shadow-sm' : 'text-neutral-500 hover:text-neutral-800'
+                      }`}
+                    >
+                      Activas
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="divide-y divide-neutral-100 max-h-[520px] overflow-y-auto">
-                {availableLevels.map((lvl) => {
+              <div className="divide-y divide-neutral-100 max-h-[680px] overflow-y-auto">
+                {displayedConfigLevels.map((lvl) => {
                   const r = getLevelRule(lvl, draftLevels);
                   const isActive = configSelectedLevel === lvl;
+                  const turmaCount = classCountByLevel.get(lvl) || 0;
                   return (
                     <button
                       key={lvl}
                       type="button"
                       onClick={() => setConfigSelectedLevel(lvl)}
-                      className={`w-full px-5 py-3.5 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                      className={`w-full px-5 py-3 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
                         isActive ? 'bg-slate-900 text-white' : 'hover:bg-neutral-50 text-neutral-900'
                       }`}
                     >
                       <div>
-                        <p className="text-sm font-semibold">{lvl}</p>
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-semibold">{lvl}</p>
+                          <span className={`text-[10px] tabular-nums font-medium ${isActive ? 'text-slate-300' : turmaCount > 0 ? 'text-emerald-700' : 'text-neutral-400'}`}>
+                            {turmaCount > 0 ? `${turmaCount} ${turmaCount === 1 ? 'turma' : 'turmas'}` : 'sem turmas'}
+                          </span>
+                        </div>
                         <p className={`text-[11px] tabular-nums mt-0.5 ${isActive ? 'text-slate-300' : 'text-neutral-500'}`}>
                           {r.recursoSubjects.length} c/ recurso · {r.nonRecursoSubjects.length} s/ recurso
                         </p>
@@ -2392,11 +2498,6 @@ export function RecursoView({
                     </button>
                   );
                 })}
-                {availableLevels.length === 0 && (
-                  <div className="p-6 text-center text-xs text-neutral-500">
-                    Nenhuma classe registada nesta escola.
-                  </div>
-                )}
               </div>
             </div>
 
@@ -2530,7 +2631,7 @@ export function RecursoView({
                         </button>
                       </div>
 
-                      {availableLevels.length > 1 && (
+                      {configLevels.length > 1 && (
                         <div className="flex items-center gap-1.5">
                           <select
                             value={copyTargetLevel}
@@ -2539,7 +2640,7 @@ export function RecursoView({
                           >
                             <option value="">Copiar regra para...</option>
                             <option value="__ALL__">Todas as outras classes</option>
-                            {availableLevels
+                            {configLevels
                               .filter((l) => l !== configSelectedLevel)
                               .map((l) => (
                                 <option key={l} value={l}>
