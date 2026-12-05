@@ -34,7 +34,7 @@ export type Student = {
   guardianName: string;
   guardianPhone: string;
   classId: string;
-  enrollmentStatus: 'Matriculado' | 'Confirmado' | 'Pendente' | 'Desistente';
+  enrollmentStatus: 'Matriculado' | 'Confirmado' | 'Pendente' | 'Desistente' | 'Transferido';
   enrollmentDate: string;
   schoolId?: string;
   residentialZone?: string;
@@ -181,6 +181,8 @@ export interface SchoolSettings {
   subdirectorName?: string;
   insigniaUrl?: string;
   carimboUrl?: string;
+  logoBase64?: string;
+  customLevels?: string[];
 }
 
 export type PedagogicalCriteria = {

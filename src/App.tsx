@@ -75,6 +75,7 @@ import { TransfersView } from './TransfersView';
 import { CalendarView } from './CalendarView';
 import { ArchiveView } from './ArchiveView';
 import { PedagogicalCriteriaView } from './PedagogicalCriteriaView';
+import { PerformanceView } from './PerformanceView';
 import { PaymentModal } from './PaymentModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { clsx, type ClassValue } from 'clsx';
@@ -110,7 +111,7 @@ function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
-type View = 'dashboard' | 'students' | 'academic' | 'finance' | 'teachers' | 'classes' | 'lists' | 'mini-pautas' | 'pauta-final' | 'boletim' | 'certificates' | 'settings' | 'users' | 'backup' | 'schools' | 'profile' | 'announcements' | 'calendar' | 'archive' | 'exams' | 'transfers' | 'audit' | 'pedagogical-criteria';
+type View = 'dashboard' | 'students' | 'academic' | 'performance' | 'finance' | 'teachers' | 'classes' | 'lists' | 'mini-pautas' | 'pauta-final' | 'boletim' | 'certificates' | 'settings' | 'users' | 'backup' | 'schools' | 'profile' | 'announcements' | 'calendar' | 'archive' | 'exams' | 'transfers' | 'audit' | 'pedagogical-criteria';
 
 const LEVELS = ['Todos', 'Iniciação', '1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe', '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe', 'Etapa 1', 'Etapa 2', 'Etapa 3', 'Módulo 1', 'Módulo 2', 'Módulo 3', 'EJA'];
 
@@ -1750,6 +1751,7 @@ export default function App() {
       dashboard: { title: 'Estatística (Painel)', subtitle: 'Bem-vindo ao sistema de gestão escolar' },
       students: { title: 'Alunos & Matrículas', subtitle: 'Gestão de matrículas e listagens' },
       academic: { title: 'Relatório Académico', subtitle: 'Controlo de pautas e aproveitamento' },
+      performance: { title: 'Aproveitamento Escolar', subtitle: 'Mapa estatístico por trimestre, anual, turma e classe' },
       finance: { title: 'Finanças', subtitle: 'Gestão de propinas e pagamentos' },
       teachers: { title: 'Professores', subtitle: 'Gestão do corpo docente' },
       classes: { title: 'Classes & Turmas', subtitle: 'Gestão de turmas e salas' },
@@ -1779,6 +1781,7 @@ export default function App() {
         return {
           ...defaultConfigs,
           ...parsed,
+          performance: parsed.performance || defaultConfigs.performance,
           'pedagogical-criteria': parsed['pedagogical-criteria'] || defaultConfigs['pedagogical-criteria']
         };
       } catch (e) {
@@ -2673,6 +2676,7 @@ export default function App() {
     { id: 'boletim', label: 'Boletim de Notas', icon: FileDown, roles: ['Administrador', 'Professor', 'Secretário', 'Aluno'], group: 'Área Académica' },
     { id: 'certificates', label: 'Certificados & Declarações', icon: Award, roles: ['Administrador', 'Secretário'], group: 'Área Académica' },
     { id: 'transfers', label: 'Transferências de Alunos', icon: Award, roles: ['Administrador', 'Secretário'], group: 'Área Académica' },
+    { id: 'performance', label: 'Aproveitamento Escolar', icon: BarChart3, roles: ['Super-Administrador', 'Administrador', 'Secretário', 'Professor'], group: 'Área Académica' },
     { id: 'academic', label: 'Relatório Académico', icon: BookOpen, roles: ['Super-Administrador', 'Administrador', 'Secretário'], group: 'Área Académica' },
 
     { id: 'users', label: 'Utilizadores & Funcionários', icon: UserCog, roles: ['Super-Administrador', 'Administrador'], group: 'Área Administrativa' },
@@ -3482,8 +3486,29 @@ export default function App() {
                   currentUser={currentUser}
                 />
               )}
+              {activeView === 'performance' && (
+                <PerformanceView
+                  classes={filteredClasses}
+                  students={filteredStudents}
+                  grades={filteredGrades}
+                  getGrade={getGrade}
+                  schoolSettings={schoolSettings}
+                  currentUser={currentUser}
+                  showToast={showToast}
+                />
+              )}
               {activeView === 'transfers' && (
-                <TransfersView students={filteredStudents} />
+                <TransfersView
+                  students={filteredStudents}
+                  classes={filteredClasses}
+                  onUpdateStudent={(s) => {
+                    const targetSchoolId = s.schoolId || (currentSchoolId !== 'all' ? currentSchoolId : undefined) || currentUser?.schoolId || (schools[0]?.id || 's1');
+                    const updatedStudent: Student = { ...s, schoolId: targetSchoolId };
+                    setStudents(prev => prev.map(item => item.id === s.id ? updatedStudent : item));
+                    queueSyncAction('ACTUALIZAR_ALUNO', `Estado de transferência de "${s.name}" actualizado para ${s.enrollmentStatus}`, updatedStudent);
+                  }}
+                  showToast={showToast}
+                />
               )}
               {activeView === 'pedagogical-criteria' && (
                 <PedagogicalCriteriaView
@@ -5791,9 +5816,10 @@ function DashboardView({
             </p>
           </div>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
             { label: 'Nova Matrícula', icon: Plus, action: () => setActiveView('students'), color: 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border-emerald-200' },
+            { label: 'Aproveitamento', icon: BarChart3, action: () => setActiveView('performance'), color: 'bg-indigo-50 text-indigo-800 hover:bg-indigo-100 border-indigo-200' },
             { label: 'Critérios Pedagógicos', icon: Sliders, action: () => setActiveView('pedagogical-criteria'), color: 'bg-cyan-50 text-cyan-800 hover:bg-cyan-100 border-cyan-200' },
             { label: 'Lançar Notas', icon: BookOpen, action: () => setActiveView('academic'), color: 'bg-amber-50 text-amber-800 hover:bg-amber-100 border-amber-200' },
             { label: 'Registar Pagamento', icon: CreditCard, action: () => setActiveView('finance'), color: 'bg-blue-50 text-blue-800 hover:bg-blue-100 border-blue-200' },
@@ -6566,6 +6592,7 @@ function StudentModal({ student, classes, onClose, onSave }: {
                 <option value="Confirmado">Confirmado</option>
                 <option value="Pendente">Pendente</option>
                 <option value="Desistente">Desistente</option>
+                <option value="Transferido">Transferido</option>
               </select>
             </div>
             <div className="space-y-2">
@@ -6797,6 +6824,7 @@ function StudentsView({
               <option value="Confirmado">Confirmado</option>
               <option value="Pendente">Pendente</option>
               <option value="Desistente">Desistente</option>
+              <option value="Transferido">Transferido</option>
             </select>
             <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400">
               <ChevronRight size={16} className="rotate-90" />
@@ -6921,13 +6949,15 @@ function StudentsView({
                       "px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1.5",
                       student.enrollmentStatus === 'Matriculado' ? "bg-emerald-50 text-emerald-700" :
                       student.enrollmentStatus === 'Confirmado' ? "bg-blue-50 text-blue-700" :
+                      student.enrollmentStatus === 'Transferido' ? "bg-indigo-50 text-indigo-700" :
                       student.enrollmentStatus === 'Desistente' ? "bg-neutral-100 text-neutral-500" :
                       "bg-amber-50 text-amber-700"
                     )}>
                       <div className={cn(
                         "w-1.5 h-1.5 rounded-full",
                         student.enrollmentStatus === 'Matriculado' ? "bg-emerald-500" :
-                        student.enrollmentStatus === 'Confirmado' ? "bg-blue-500" : 
+                        student.enrollmentStatus === 'Confirmado' ? "bg-blue-500" :
+                        student.enrollmentStatus === 'Transferido' ? "bg-indigo-500" :
                         student.enrollmentStatus === 'Desistente' ? "bg-neutral-400" : "bg-amber-500"
                       )} />
                       {student.enrollmentStatus}
@@ -12212,6 +12242,8 @@ function PautaFinalView({ classes, students, grades, getGrade, schoolSettings, s
 
       const estado = student.enrollmentStatus === 'Desistente'
         ? 'Desistente'
+        : student.enrollmentStatus === 'Transferido'
+        ? 'Transferido'
         : (mfd_global >= threshold ? 'Apto' : 'N/Apto');
 
       return {
