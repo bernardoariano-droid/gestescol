@@ -36,15 +36,25 @@ type ChartMode = 'quantidades' | 'taxas';
 
 export interface PerformanceMetrics {
   Total_Matriculados: number;
+  Total_Matriculados_F: number;
   Avaliados: number;
+  Avaliados_F: number;
   Aprovados: number;
+  Aprovados_F: number;
   Reprovados: number;
+  Reprovados_F: number;
   Desistentes: number;
+  Desistentes_F: number;
   Transferidos: number;
+  Transferidos_F: number;
   Nao_Avaliados: number;
+  Nao_Avaliados_F: number;
   Taxa_Aprovacao: number;
+  Taxa_Aprovacao_F: number;
   Taxa_Reprovacao: number;
+  Taxa_Reprovacao_F: number;
   Taxa_Abandono: number;
+  Taxa_Abandono_F: number;
 }
 
 interface StudentEvaluation {
@@ -82,14 +92,23 @@ interface ClasseRow extends PerformanceMetrics {
 type SortKey =
   | 'label'
   | 'Total_Matriculados'
+  | 'Total_Matriculados_F'
   | 'Avaliados'
+  | 'Avaliados_F'
   | 'Aprovados'
+  | 'Aprovados_F'
   | 'Reprovados'
+  | 'Reprovados_F'
   | 'Desistentes'
+  | 'Desistentes_F'
   | 'Transferidos'
+  | 'Transferidos_F'
   | 'Taxa_Aprovacao'
+  | 'Taxa_Aprovacao_F'
   | 'Taxa_Reprovacao'
-  | 'Taxa_Abandono';
+  | 'Taxa_Reprovacao_F'
+  | 'Taxa_Abandono'
+  | 'Taxa_Abandono_F';
 
 interface PerformanceViewProps {
   classes: Class[];
@@ -313,29 +332,53 @@ function calcAnnual(
   return roundGrade((mt1 + mt2 + mt3) / 3);
 }
 
+function isFemaleStudent(st: Student): boolean {
+  return String(st.gender || '').trim().toUpperCase().startsWith('F');
+}
+
 function buildMetrics(
   total: number,
   avaliados: number,
   aprovados: number,
   reprovados: number,
   desistentes: number,
-  transferidos: number
+  transferidos: number,
+  totalF: number = 0,
+  avaliadosF: number = 0,
+  aprovadosF: number = 0,
+  reprovadosF: number = 0,
+  desistentesF: number = 0,
+  transferidosF: number = 0
 ): PerformanceMetrics {
   const naoAvaliados = Math.max(0, total - desistentes - transferidos - avaliados);
+  const naoAvaliadosF = Math.max(0, totalF - desistentesF - transferidosF - avaliadosF);
   const taxaAprov = avaliados > 0 ? Number(((aprovados / avaliados) * 100).toFixed(1)) : 0;
+  const taxaAprovF = avaliadosF > 0 ? Number(((aprovadosF / avaliadosF) * 100).toFixed(1)) : 0;
   const taxaReprov = avaliados > 0 ? Number(((reprovados / avaliados) * 100).toFixed(1)) : 0;
+  const taxaReprovF = avaliadosF > 0 ? Number(((reprovadosF / avaliadosF) * 100).toFixed(1)) : 0;
   const taxaAband = total > 0 ? Number(((desistentes / total) * 100).toFixed(1)) : 0;
+  const taxaAbandF = totalF > 0 ? Number(((desistentesF / totalF) * 100).toFixed(1)) : 0;
   return {
     Total_Matriculados: total,
+    Total_Matriculados_F: totalF,
     Avaliados: avaliados,
+    Avaliados_F: avaliadosF,
     Aprovados: aprovados,
+    Aprovados_F: aprovadosF,
     Reprovados: reprovados,
+    Reprovados_F: reprovadosF,
     Desistentes: desistentes,
+    Desistentes_F: desistentesF,
     Transferidos: transferidos,
+    Transferidos_F: transferidosF,
     Nao_Avaliados: naoAvaliados,
+    Nao_Avaliados_F: naoAvaliadosF,
     Taxa_Aprovacao: taxaAprov,
+    Taxa_Aprovacao_F: taxaAprovF,
     Taxa_Reprovacao: taxaReprov,
-    Taxa_Abandono: taxaAband
+    Taxa_Reprovacao_F: taxaReprovF,
+    Taxa_Abandono: taxaAband,
+    Taxa_Abandono_F: taxaAbandF
   };
 }
 
@@ -517,21 +560,33 @@ export function PerformanceView({
           turmaCount: number;
           turmaNames: string[];
           total: number;
+          totalF: number;
           avaliados: number;
+          avaliadosF: number;
           aprovados: number;
+          aprovadosF: number;
           reprovados: number;
+          reprovadosF: number;
           desistentes: number;
+          desistentesF: number;
           transferidos: number;
+          transferidosF: number;
           students: StudentEvaluation[];
         }
       >();
 
       let grandTotal = 0;
+      let grandTotalF = 0;
       let grandAvaliados = 0;
+      let grandAvaliadosF = 0;
       let grandAprovados = 0;
+      let grandAprovadosF = 0;
       let grandReprovados = 0;
+      let grandReprovadosF = 0;
       let grandDesistentes = 0;
+      let grandDesistentesF = 0;
       let grandTransferidos = 0;
+      let grandTransferidosF = 0;
 
       for (let ci = 0; ci < visibleClasses.length; ci++) {
         const cls = visibleClasses[ci];
@@ -539,31 +594,48 @@ export function PerformanceView({
         const subjects = getSubjectsForClass(cls);
         const { threshold, max: maxScale } = getGradeScale(cls.level);
 
+        let totalF = 0;
         let avaliados = 0;
+        let avaliadosF = 0;
         let aprovados = 0;
+        let aprovadosF = 0;
         let reprovados = 0;
+        let reprovadosF = 0;
         let desistentes = 0;
+        let desistentesF = 0;
         let transferidos = 0;
+        let transferidosF = 0;
 
         // Per-subject counters
         const subCounters = subjects.map((subject) => ({
           subject,
           avaliados: 0,
+          avaliadosF: 0,
           aprovados: 0,
+          aprovadosF: 0,
           reprovados: 0,
+          reprovadosF: 0,
           desistentes: 0,
-          transferidos: 0
+          desistentesF: 0,
+          transferidos: 0,
+          transferidosF: 0
         }));
 
         const evaluatedList: StudentEvaluation[] = [];
 
         for (let si = 0; si < clsStudents.length; si++) {
           const st = clsStudents[si];
+          const isFem = isFemaleStudent(st);
+          if (isFem) totalF++;
           const status = st.enrollmentStatus;
 
           if (status === 'Desistente') {
             desistentes++;
-            for (let k = 0; k < subCounters.length; k++) subCounters[k].desistentes++;
+            if (isFem) desistentesF++;
+            for (let k = 0; k < subCounters.length; k++) {
+              subCounters[k].desistentes++;
+              if (isFem) subCounters[k].desistentesF++;
+            }
             evaluatedList.push({
               student: st,
               className: cls.name,
@@ -581,7 +653,11 @@ export function PerformanceView({
 
           if (status === 'Transferido') {
             transferidos++;
-            for (let k = 0; k < subCounters.length; k++) subCounters[k].transferidos++;
+            if (isFem) transferidosF++;
+            for (let k = 0; k < subCounters.length; k++) {
+              subCounters[k].transferidos++;
+              if (isFem) subCounters[k].transferidosF++;
+            }
             evaluatedList.push({
               student: st,
               className: cls.name,
@@ -623,8 +699,14 @@ export function PerformanceView({
               if (subHasGrade) {
                 studentEvalSubs++;
                 subCounters[k].avaliados++;
-                if (score >= threshold) subCounters[k].aprovados++;
-                else subCounters[k].reprovados++;
+                if (isFem) subCounters[k].avaliadosF++;
+                if (score >= threshold) {
+                  subCounters[k].aprovados++;
+                  if (isFem) subCounters[k].aprovadosF++;
+                } else {
+                  subCounters[k].reprovados++;
+                  if (isFem) subCounters[k].reprovadosF++;
+                }
               }
             }
           }
@@ -647,9 +729,15 @@ export function PerformanceView({
 
           const avg = sumScores / subjects.length;
           avaliados++;
+          if (isFem) avaliadosF++;
           const isApproved = avg >= threshold;
-          if (isApproved) aprovados++;
-          else reprovados++;
+          if (isApproved) {
+            aprovados++;
+            if (isFem) aprovadosF++;
+          } else {
+            reprovados++;
+            if (isFem) reprovadosF++;
+          }
 
           evaluatedList.push({
             student: st,
@@ -666,11 +754,37 @@ export function PerformanceView({
         }
 
         const total = clsStudents.length;
-        const metrics = buildMetrics(total, avaliados, aprovados, reprovados, desistentes, transferidos);
+        const metrics = buildMetrics(
+          total,
+          avaliados,
+          aprovados,
+          reprovados,
+          desistentes,
+          transferidos,
+          totalF,
+          avaliadosF,
+          aprovadosF,
+          reprovadosF,
+          desistentesF,
+          transferidosF
+        );
 
         const subjectBreakdown = subCounters.map((sc) => ({
           subject: sc.subject,
-          ...buildMetrics(total, sc.avaliados, sc.aprovados, sc.reprovados, sc.desistentes, sc.transferidos)
+          ...buildMetrics(
+            total,
+            sc.avaliados,
+            sc.aprovados,
+            sc.reprovados,
+            sc.desistentes,
+            sc.transferidos,
+            totalF,
+            sc.avaliadosF,
+            sc.aprovadosF,
+            sc.reprovadosF,
+            sc.desistentesF,
+            sc.transferidosF
+          )
         }));
 
         turmaRows.push({
@@ -690,42 +804,71 @@ export function PerformanceView({
           existingLvl.turmaCount += 1;
           existingLvl.turmaNames.push(cls.name);
           existingLvl.total += total;
+          existingLvl.totalF += totalF;
           existingLvl.avaliados += avaliados;
+          existingLvl.avaliadosF += avaliadosF;
           existingLvl.aprovados += aprovados;
+          existingLvl.aprovadosF += aprovadosF;
           existingLvl.reprovados += reprovados;
+          existingLvl.reprovadosF += reprovadosF;
           existingLvl.desistentes += desistentes;
+          existingLvl.desistentesF += desistentesF;
           existingLvl.transferidos += transferidos;
+          existingLvl.transferidosF += transferidosF;
           existingLvl.students.push(...evaluatedList);
         } else {
           classAcc.set(cls.level, {
             turmaCount: 1,
             turmaNames: [cls.name],
             total,
+            totalF,
             avaliados,
+            avaliadosF,
             aprovados,
+            aprovadosF,
             reprovados,
+            reprovadosF,
             desistentes,
+            desistentesF,
             transferidos,
+            transferidosF,
             students: [...evaluatedList]
           });
         }
 
         grandTotal += total;
+        grandTotalF += totalF;
         grandAvaliados += avaliados;
+        grandAvaliadosF += avaliadosF;
         grandAprovados += aprovados;
+        grandAprovadosF += aprovadosF;
         grandReprovados += reprovados;
+        grandReprovadosF += reprovadosF;
         grandDesistentes += desistentes;
+        grandDesistentesF += desistentesF;
         grandTransferidos += transferidos;
+        grandTransferidosF += transferidosF;
       }
 
       if (unassignedStudents.length > 0) {
+        let totalF = 0;
         let des = 0;
+        let desF = 0;
         let trans = 0;
+        let transF = 0;
         const list: StudentEvaluation[] = unassignedStudents.map((st) => {
+          const isFem = isFemaleStudent(st);
+          if (isFem) totalF++;
           const isDes = st.enrollmentStatus === 'Desistente';
           const isTrans = st.enrollmentStatus === 'Transferido';
-          if (isDes) des++;
-          if (isTrans) trans++;
+          if (isDes) {
+            des++;
+            if (isFem) desF++;
+          }
+          if (isTrans) {
+            trans++;
+            if (isFem) transF++;
+          }
           return {
             student: st,
             className: 'Sem Turma',
@@ -740,7 +883,7 @@ export function PerformanceView({
           };
         });
         const total = unassignedStudents.length;
-        const m = buildMetrics(total, 0, 0, 0, des, trans);
+        const m = buildMetrics(total, 0, 0, 0, des, trans, totalF, 0, 0, 0, desF, transF);
         turmaRows.push({
           id: '__unassigned__',
           name: 'Sem Turma Atribuída',
@@ -756,16 +899,25 @@ export function PerformanceView({
           turmaCount: 0,
           turmaNames: ['Sem Turma Atribuída'],
           total,
+          totalF,
           avaliados: 0,
+          avaliadosF: 0,
           aprovados: 0,
+          aprovadosF: 0,
           reprovados: 0,
+          reprovadosF: 0,
           desistentes: des,
+          desistentesF: desF,
           transferidos: trans,
+          transferidosF: transF,
           students: list
         });
         grandTotal += total;
+        grandTotalF += totalF;
         grandDesistentes += des;
+        grandDesistentesF += desF;
         grandTransferidos += trans;
+        grandTransferidosF += transF;
       }
 
       const classeRows: ClasseRow[] = Array.from(classAcc.entries())
@@ -775,7 +927,20 @@ export function PerformanceView({
           turmaCount: acc.turmaCount,
           turmaNames: acc.turmaNames,
           students: acc.students,
-          ...buildMetrics(acc.total, acc.avaliados, acc.aprovados, acc.reprovados, acc.desistentes, acc.transferidos)
+          ...buildMetrics(
+            acc.total,
+            acc.avaliados,
+            acc.aprovados,
+            acc.reprovados,
+            acc.desistentes,
+            acc.transferidos,
+            acc.totalF,
+            acc.avaliadosF,
+            acc.aprovadosF,
+            acc.reprovadosF,
+            acc.desistentesF,
+            acc.transferidosF
+          )
         }));
 
       const totals = buildMetrics(
@@ -784,7 +949,13 @@ export function PerformanceView({
         grandAprovados,
         grandReprovados,
         grandDesistentes,
-        grandTransferidos
+        grandTransferidos,
+        grandTotalF,
+        grandAvaliadosF,
+        grandAprovadosF,
+        grandReprovadosF,
+        grandDesistentesF,
+        grandTransferidosF
       );
 
       return { turmaRows, classeRows, totals };
@@ -857,12 +1028,19 @@ export function PerformanceView({
           name: r.level.replace(' Classe', 'ª').replace('ªª', 'ª'),
           fullName: r.level,
           Aprovados: r.Aprovados,
+          Aprovados_F: r.Aprovados_F,
           Reprovados: r.Reprovados,
+          Reprovados_F: r.Reprovados_F,
           Desistentes: r.Desistentes,
+          Desistentes_F: r.Desistentes_F,
           Transferidos: r.Transferidos,
+          Transferidos_F: r.Transferidos_F,
           Taxa_Aprovacao: r.Taxa_Aprovacao,
+          Taxa_Aprovacao_F: r.Taxa_Aprovacao_F,
           Taxa_Reprovacao: r.Taxa_Reprovacao,
-          Taxa_Abandono: r.Taxa_Abandono
+          Taxa_Reprovacao_F: r.Taxa_Reprovacao_F,
+          Taxa_Abandono: r.Taxa_Abandono,
+          Taxa_Abandono_F: r.Taxa_Abandono_F
         }));
     }
     return sortedTurmaRows
@@ -872,12 +1050,19 @@ export function PerformanceView({
         name: r.name.replace(' Classe - ', 'ª ').replace(' Classe ', 'ª '),
         fullName: `${r.name} (${r.shift})`,
         Aprovados: r.Aprovados,
+        Aprovados_F: r.Aprovados_F,
         Reprovados: r.Reprovados,
+        Reprovados_F: r.Reprovados_F,
         Desistentes: r.Desistentes,
+        Desistentes_F: r.Desistentes_F,
         Transferidos: r.Transferidos,
+        Transferidos_F: r.Transferidos_F,
         Taxa_Aprovacao: r.Taxa_Aprovacao,
+        Taxa_Aprovacao_F: r.Taxa_Aprovacao_F,
         Taxa_Reprovacao: r.Taxa_Reprovacao,
-        Taxa_Abandono: r.Taxa_Abandono
+        Taxa_Reprovacao_F: r.Taxa_Reprovacao_F,
+        Taxa_Abandono: r.Taxa_Abandono,
+        Taxa_Abandono_F: r.Taxa_Abandono_F
       }));
   }, [groupBy, sortedClasseRows, sortedTurmaRows]);
 
@@ -892,9 +1077,13 @@ export function PerformanceView({
           label: base.level,
           meta: base.turmaCount === 1 ? '1 turma' : `${base.turmaCount} turmas`,
           Total_Matriculados: base.Total_Matriculados,
+          Total_Matriculados_F: base.Total_Matriculados_F,
           Desistentes: base.Desistentes,
+          Desistentes_F: base.Desistentes_F,
           Transferidos: base.Transferidos,
+          Transferidos_F: base.Transferidos_F,
           Taxa_Abandono: base.Taxa_Abandono,
+          Taxa_Abandono_F: base.Taxa_Abandono_F,
           t1: byP('1º Trimestre'),
           t2: byP('2º Trimestre'),
           t3: byP('3º Trimestre'),
@@ -910,9 +1099,13 @@ export function PerformanceView({
         label: base.name,
         meta: `${base.level} · ${base.shift}`,
         Total_Matriculados: base.Total_Matriculados,
+        Total_Matriculados_F: base.Total_Matriculados_F,
         Desistentes: base.Desistentes,
+        Desistentes_F: base.Desistentes_F,
         Transferidos: base.Transferidos,
+        Transferidos_F: base.Transferidos_F,
         Taxa_Abandono: base.Taxa_Abandono,
+        Taxa_Abandono_F: base.Taxa_Abandono_F,
         t1: byP('1º Trimestre'),
         t2: byP('2º Trimestre'),
         t3: byP('3º Trimestre'),
@@ -921,26 +1114,36 @@ export function PerformanceView({
     });
   }, [allPeriodData, groupBy]);
 
-  // Export to Excel (.xlsx) with exact column identifiers requested
+  // Export to Excel (.xlsx) with MF and F columns for every indicator
   const handleExportExcel = () => {
     try {
       const wb = XLSX.utils.book_new();
 
-      const resumoSheetData = PERIODS.map((p) => {
-        const m = allPeriodData[p].totals;
-        return {
-          Periodo: p,
-          Total_Matriculados: m.Total_Matriculados,
-          Avaliados: m.Avaliados,
-          Aprovados: m.Aprovados,
-          Reprovados: m.Reprovados,
-          Desistentes: m.Desistentes,
-          Transferidos: m.Transferidos,
-          Taxa_Aprovacao: `${m.Taxa_Aprovacao.toFixed(1)}%`,
-          Taxa_Reprovacao: `${m.Taxa_Reprovacao.toFixed(1)}%`,
-          Taxa_Abandono: `${m.Taxa_Abandono.toFixed(1)}%`
-        };
+      const buildMetricCols = (m: PerformanceMetrics) => ({
+        Total_Matriculados_MF: m.Total_Matriculados,
+        Total_Matriculados_F: m.Total_Matriculados_F,
+        Avaliados_MF: m.Avaliados,
+        Avaliados_F: m.Avaliados_F,
+        Aprovados_MF: m.Aprovados,
+        Aprovados_F: m.Aprovados_F,
+        Reprovados_MF: m.Reprovados,
+        Reprovados_F: m.Reprovados_F,
+        Desistentes_MF: m.Desistentes,
+        Desistentes_F: m.Desistentes_F,
+        Transferidos_MF: m.Transferidos,
+        Transferidos_F: m.Transferidos_F,
+        Taxa_Aprovacao_MF: `${m.Taxa_Aprovacao.toFixed(1)}%`,
+        Taxa_Aprovacao_F: `${m.Taxa_Aprovacao_F.toFixed(1)}%`,
+        Taxa_Reprovacao_MF: `${m.Taxa_Reprovacao.toFixed(1)}%`,
+        Taxa_Reprovacao_F: `${m.Taxa_Reprovacao_F.toFixed(1)}%`,
+        Taxa_Abandono_MF: `${m.Taxa_Abandono.toFixed(1)}%`,
+        Taxa_Abandono_F: `${m.Taxa_Abandono_F.toFixed(1)}%`
       });
+
+      const resumoSheetData = PERIODS.map((p) => ({
+        Periodo: p,
+        ...buildMetricCols(allPeriodData[p].totals)
+      }));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumoSheetData), 'Resumo_Periodos');
 
       const mapTurmaRow = (r: TurmaRow, periodo: string) => ({
@@ -948,30 +1151,14 @@ export function PerformanceView({
         Turma: r.name,
         Classe: r.level,
         Turno: r.shift,
-        Total_Matriculados: r.Total_Matriculados,
-        Avaliados: r.Avaliados,
-        Aprovados: r.Aprovados,
-        Reprovados: r.Reprovados,
-        Desistentes: r.Desistentes,
-        Transferidos: r.Transferidos,
-        Taxa_Aprovacao: `${r.Taxa_Aprovacao.toFixed(1)}%`,
-        Taxa_Reprovacao: `${r.Taxa_Reprovacao.toFixed(1)}%`,
-        Taxa_Abandono: `${r.Taxa_Abandono.toFixed(1)}%`
+        ...buildMetricCols(r)
       });
 
       const mapClasseRow = (r: ClasseRow, periodo: string) => ({
         Periodo: periodo,
         Classe: r.level,
         Turmas: r.turmaCount,
-        Total_Matriculados: r.Total_Matriculados,
-        Avaliados: r.Avaliados,
-        Aprovados: r.Aprovados,
-        Reprovados: r.Reprovados,
-        Desistentes: r.Desistentes,
-        Transferidos: r.Transferidos,
-        Taxa_Aprovacao: `${r.Taxa_Aprovacao.toFixed(1)}%`,
-        Taxa_Reprovacao: `${r.Taxa_Reprovacao.toFixed(1)}%`,
-        Taxa_Abandono: `${r.Taxa_Abandono.toFixed(1)}%`
+        ...buildMetricCols(r)
       });
 
       const turmaRowsExport = [
@@ -981,15 +1168,7 @@ export function PerformanceView({
           Turma: 'TOTAL GERAL',
           Classe: '—',
           Turno: '—',
-          Total_Matriculados: activeData.totals.Total_Matriculados,
-          Avaliados: activeData.totals.Avaliados,
-          Aprovados: activeData.totals.Aprovados,
-          Reprovados: activeData.totals.Reprovados,
-          Desistentes: activeData.totals.Desistentes,
-          Transferidos: activeData.totals.Transferidos,
-          Taxa_Aprovacao: `${activeData.totals.Taxa_Aprovacao.toFixed(1)}%`,
-          Taxa_Reprovacao: `${activeData.totals.Taxa_Reprovacao.toFixed(1)}%`,
-          Taxa_Abandono: `${activeData.totals.Taxa_Abandono.toFixed(1)}%`
+          ...buildMetricCols(activeData.totals)
         }
       ];
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(turmaRowsExport), 'Por_Turma');
@@ -1000,15 +1179,7 @@ export function PerformanceView({
           Periodo: activePeriod,
           Classe: 'TOTAL GERAL',
           Turmas: activeData.turmaRows.filter((t) => !t.isUnassigned).length,
-          Total_Matriculados: activeData.totals.Total_Matriculados,
-          Avaliados: activeData.totals.Avaliados,
-          Aprovados: activeData.totals.Aprovados,
-          Reprovados: activeData.totals.Reprovados,
-          Desistentes: activeData.totals.Desistentes,
-          Transferidos: activeData.totals.Transferidos,
-          Taxa_Aprovacao: `${activeData.totals.Taxa_Aprovacao.toFixed(1)}%`,
-          Taxa_Reprovacao: `${activeData.totals.Taxa_Reprovacao.toFixed(1)}%`,
-          Taxa_Abandono: `${activeData.totals.Taxa_Abandono.toFixed(1)}%`
+          ...buildMetricCols(activeData.totals)
         }
       ];
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(classeRowsExport), 'Por_Classe');
@@ -1065,7 +1236,7 @@ export function PerformanceView({
 
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.35);
-      doc.line(14, 37.8, pageWidth - 14, 37.8);
+      doc.line(10, 37.8, pageWidth - 10, 37.8);
 
       const titleText =
         periodMode === 'Comparativo'
@@ -1080,7 +1251,7 @@ export function PerformanceView({
         `Ano Lectivo: ${schoolSettings.anoLectivo || '—'}`,
         `Classe: ${levelFilter}`,
         `Turno: ${shiftFilter}`,
-        `Género: ${genderFilter === 'Todos' ? 'Todos' : genderFilter === 'M' ? 'Masculino' : 'Feminino'}`,
+        `Género: ${genderFilter === 'Todos' ? 'Todos (MF e F)' : genderFilter === 'M' ? 'Masculino' : 'Feminino'}`,
         `Emissão: ${new Date().toLocaleDateString('pt-PT')}`
       ];
       doc.setFont('Helvetica', 'normal');
@@ -1088,59 +1259,67 @@ export function PerformanceView({
       doc.setTextColor(71, 85, 105);
       doc.text(filterParts.join('   |   '), pageWidth / 2, 47.6, { align: 'center' });
 
+      const mfSubHeaders = Array.from({ length: 9 }, () => ['MF', 'F']).flat();
+      const indicatorHeaders = [
+        { content: 'Matricul.', colSpan: 2 },
+        { content: 'Avaliados', colSpan: 2 },
+        { content: 'Aprovados', colSpan: 2 },
+        { content: 'Reprovados', colSpan: 2 },
+        { content: 'Desist.', colSpan: 2 },
+        { content: 'Transf.', colSpan: 2 },
+        { content: 'Tx. Aprov.', colSpan: 2 },
+        { content: 'Tx. Repr.', colSpan: 2 },
+        { content: 'Tx. Aband.', colSpan: 2 }
+      ];
+
+      const metricCells = (m: PerformanceMetrics) => [
+        m.Total_Matriculados,
+        m.Total_Matriculados_F,
+        m.Avaliados,
+        m.Avaliados_F,
+        m.Aprovados,
+        m.Aprovados_F,
+        m.Reprovados,
+        m.Reprovados_F,
+        m.Desistentes,
+        m.Desistentes_F,
+        m.Transferidos,
+        m.Transferidos_F,
+        formatPct(m.Taxa_Aprovacao),
+        formatPct(m.Taxa_Aprovacao_F),
+        formatPct(m.Taxa_Reprovacao),
+        formatPct(m.Taxa_Reprovacao_F),
+        formatPct(m.Taxa_Abandono),
+        formatPct(m.Taxa_Abandono_F)
+      ];
+
       if (periodMode === 'Comparativo') {
         autoTable(doc, {
           startY: 51,
-          head: [
-            [
-              'Período',
-              'Total Matriculados',
-              'Avaliados',
-              'Aprovados',
-              'Reprovados',
-              'Desistentes',
-              'Transferidos',
-              'Taxa Aprovação',
-              'Taxa Reprovação',
-              'Taxa Abandono'
-            ]
-          ],
-          body: PERIODS.map((p) => {
-            const m = allPeriodData[p].totals;
-            return [
-              p,
-              m.Total_Matriculados,
-              m.Avaliados,
-              m.Aprovados,
-              m.Reprovados,
-              m.Desistentes,
-              m.Transferidos,
-              formatPct(m.Taxa_Aprovacao),
-              formatPct(m.Taxa_Reprovacao),
-              formatPct(m.Taxa_Abandono)
-            ];
-          }),
+          head: [[{ content: 'Período', rowSpan: 2 }, ...indicatorHeaders], mfSubHeaders],
+          body: PERIODS.map((p) => [p, ...metricCells(allPeriodData[p].totals)]),
           theme: 'grid',
-          styles: { fontSize: 8, halign: 'center', cellPadding: 2.4, textColor: [30, 41, 59] },
-          headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 7.5 },
-          columnStyles: { 0: { halign: 'left', fontStyle: 'bold' } },
-          margin: { left: 14, right: 14 }
+          styles: { fontSize: 6.4, halign: 'center', cellPadding: 1.7, textColor: [30, 41, 59] },
+          headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 6.2 },
+          columnStyles: { 0: { halign: 'left', fontStyle: 'bold', cellWidth: 24 } },
+          margin: { left: 10, right: 10 }
         });
 
         const nextY = ((doc as any).lastAutoTable?.finalY || 82) + 7;
+        const fmtPair = (mf: number | string, f: number | string) => `${mf} / ${f}`;
         autoTable(doc, {
           startY: nextY,
           head: [
             [
               { content: groupBy === 'classe' ? 'Classe' : 'Turma', rowSpan: 2 },
-              { content: 'Matr.', rowSpan: 2 },
-              { content: 'Des.', rowSpan: 2 },
-              { content: 'Trans.', rowSpan: 2 },
-              { content: 'Tx. Aband.', rowSpan: 2 },
-              { content: '1º Trimestre', colSpan: 3 },
-              { content: '2º Trimestre', colSpan: 3 },
-              { content: '3º Trimestre', colSpan: 3 },
-              { content: 'Anual', colSpan: 3 }
+              { content: 'Matr. (MF/F)', rowSpan: 2 },
+              { content: 'Des. (MF/F)', rowSpan: 2 },
+              { content: 'Trans. (MF/F)', rowSpan: 2 },
+              { content: 'Tx. Ab. (MF/F)', rowSpan: 2 },
+              { content: '1º Trimestre (MF / F)', colSpan: 3 },
+              { content: '2º Trimestre (MF / F)', colSpan: 3 },
+              { content: '3º Trimestre (MF / F)', colSpan: 3 },
+              { content: 'Anual (MF / F)', colSpan: 3 }
             ],
             [
               'Aval.',
@@ -1159,144 +1338,76 @@ export function PerformanceView({
           ],
           body: comparativeMatrix.map((row) => [
             row.label,
-            row.Total_Matriculados,
-            row.Desistentes,
-            row.Transferidos,
-            formatPct(row.Taxa_Abandono),
-            row.t1.Avaliados,
-            row.t1.Aprovados,
-            formatPct(row.t1.Taxa_Aprovacao),
-            row.t2.Avaliados,
-            row.t2.Aprovados,
-            formatPct(row.t2.Taxa_Aprovacao),
-            row.t3.Avaliados,
-            row.t3.Aprovados,
-            formatPct(row.t3.Taxa_Aprovacao),
-            row.anual.Avaliados,
-            row.anual.Aprovados,
-            formatPct(row.anual.Taxa_Aprovacao)
+            fmtPair(row.Total_Matriculados, row.Total_Matriculados_F),
+            fmtPair(row.Desistentes, row.Desistentes_F),
+            fmtPair(row.Transferidos, row.Transferidos_F),
+            fmtPair(formatPct(row.Taxa_Abandono), formatPct(row.Taxa_Abandono_F)),
+            fmtPair(row.t1.Avaliados, row.t1.Avaliados_F),
+            fmtPair(row.t1.Aprovados, row.t1.Aprovados_F),
+            fmtPair(formatPct(row.t1.Taxa_Aprovacao), formatPct(row.t1.Taxa_Aprovacao_F)),
+            fmtPair(row.t2.Avaliados, row.t2.Avaliados_F),
+            fmtPair(row.t2.Aprovados, row.t2.Aprovados_F),
+            fmtPair(formatPct(row.t2.Taxa_Aprovacao), formatPct(row.t2.Taxa_Aprovacao_F)),
+            fmtPair(row.t3.Avaliados, row.t3.Avaliados_F),
+            fmtPair(row.t3.Aprovados, row.t3.Aprovados_F),
+            fmtPair(formatPct(row.t3.Taxa_Aprovacao), formatPct(row.t3.Taxa_Aprovacao_F)),
+            fmtPair(row.anual.Avaliados, row.anual.Avaliados_F),
+            fmtPair(row.anual.Aprovados, row.anual.Aprovados_F),
+            fmtPair(formatPct(row.anual.Taxa_Aprovacao), formatPct(row.anual.Taxa_Aprovacao_F))
           ]),
           theme: 'grid',
-          styles: { fontSize: 7, halign: 'center', cellPadding: 1.8, textColor: [30, 41, 59] },
-          headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 6.8 },
+          styles: { fontSize: 6.2, halign: 'center', cellPadding: 1.5, textColor: [30, 41, 59] },
+          headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 6 },
           columnStyles: { 0: { halign: 'left', fontStyle: 'bold' } },
-          margin: { left: 14, right: 14 }
+          margin: { left: 10, right: 10 }
         });
       } else {
         const isClasse = groupBy === 'classe';
         const head = isClasse
           ? [
-              'Nº',
-              'Classe',
-              'Turmas',
-              'Total Matriculados',
-              'Avaliados',
-              'Aprovados',
-              'Reprovados',
-              'Desistentes',
-              'Transferidos',
-              'Taxa Aprovação',
-              'Taxa Reprovação',
-              'Taxa Abandono'
+              [
+                { content: 'Nº', rowSpan: 2 },
+                { content: 'Classe', rowSpan: 2 },
+                { content: 'Turmas', rowSpan: 2 },
+                ...indicatorHeaders
+              ],
+              mfSubHeaders
             ]
           : [
-              'Nº',
-              'Turma',
-              'Classe',
-              'Turno',
-              'Total Matriculados',
-              'Avaliados',
-              'Aprovados',
-              'Reprovados',
-              'Desistentes',
-              'Transferidos',
-              'Taxa Aprovação',
-              'Taxa Reprovação',
-              'Taxa Abandono'
+              [
+                { content: 'Nº', rowSpan: 2 },
+                { content: 'Turma', rowSpan: 2 },
+                { content: 'Classe', rowSpan: 2 },
+                { content: 'Turno', rowSpan: 2 },
+                ...indicatorHeaders
+              ],
+              mfSubHeaders
             ];
 
         const body = isClasse
-          ? sortedClasseRows.map((r, idx) => [
-              idx + 1,
-              r.level,
-              r.turmaCount,
-              r.Total_Matriculados,
-              r.Avaliados,
-              r.Aprovados,
-              r.Reprovados,
-              r.Desistentes,
-              r.Transferidos,
-              formatPct(r.Taxa_Aprovacao),
-              formatPct(r.Taxa_Reprovacao),
-              formatPct(r.Taxa_Abandono)
-            ])
-          : sortedTurmaRows.map((r, idx) => [
-              idx + 1,
-              r.name,
-              r.level,
-              r.shift,
-              r.Total_Matriculados,
-              r.Avaliados,
-              r.Aprovados,
-              r.Reprovados,
-              r.Desistentes,
-              r.Transferidos,
-              formatPct(r.Taxa_Aprovacao),
-              formatPct(r.Taxa_Reprovacao),
-              formatPct(r.Taxa_Abandono)
-            ]);
+          ? sortedClasseRows.map((r, idx) => [idx + 1, r.level, r.turmaCount, ...metricCells(r)])
+          : sortedTurmaRows.map((r, idx) => [idx + 1, r.name, r.level, r.shift, ...metricCells(r)]);
 
         const t = activeData.totals;
         const foot = isClasse
-          ? [
-              [
-                '',
-                'TOTAL GERAL',
-                activeData.turmaRows.filter((tr) => !tr.isUnassigned).length,
-                t.Total_Matriculados,
-                t.Avaliados,
-                t.Aprovados,
-                t.Reprovados,
-                t.Desistentes,
-                t.Transferidos,
-                formatPct(t.Taxa_Aprovacao),
-                formatPct(t.Taxa_Reprovacao),
-                formatPct(t.Taxa_Abandono)
-              ]
-            ]
-          : [
-              [
-                '',
-                'TOTAL GERAL',
-                '—',
-                '—',
-                t.Total_Matriculados,
-                t.Avaliados,
-                t.Aprovados,
-                t.Reprovados,
-                t.Desistentes,
-                t.Transferidos,
-                formatPct(t.Taxa_Aprovacao),
-                formatPct(t.Taxa_Reprovacao),
-                formatPct(t.Taxa_Abandono)
-              ]
-            ];
+          ? [['', 'TOTAL GERAL', activeData.turmaRows.filter((tr) => !tr.isUnassigned).length, ...metricCells(t)]]
+          : [['', 'TOTAL GERAL', '—', '—', ...metricCells(t)]];
 
         autoTable(doc, {
           startY: 51,
-          head: [head],
+          head,
           body,
           foot,
           theme: 'grid',
-          styles: { fontSize: 7.8, halign: 'center', cellPadding: 2.3, textColor: [30, 41, 59] },
-          headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 7.2 },
-          footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 7.8 },
+          styles: { fontSize: 6.2, halign: 'center', cellPadding: 1.6, textColor: [30, 41, 59] },
+          headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 5.9 },
+          footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 6.2 },
           columnStyles: {
-            0: { cellWidth: 10 },
-            1: { halign: 'left', fontStyle: 'bold' },
-            ...(isClasse ? {} : { 2: { halign: 'left' } })
+            0: { cellWidth: 7 },
+            1: { halign: 'left', fontStyle: 'bold', cellWidth: isClasse ? 26 : 25 },
+            ...(isClasse ? { 2: { cellWidth: 11 } } : { 2: { halign: 'left', cellWidth: 17 }, 3: { cellWidth: 12 } })
           },
-          margin: { left: 14, right: 14 }
+          margin: { left: 10, right: 10 }
         });
       }
 
@@ -1305,8 +1416,8 @@ export function PerformanceView({
       doc.setFontSize(7);
       doc.setTextColor(100, 116, 139);
       doc.text(
-        'Fórmulas: Taxa de Aprovação = (Aprovados / Avaliados) × 100   |   Taxa de Reprovação = (Reprovados / Avaliados) × 100   |   Taxa de Abandono = (Desistentes / Total Matriculados) × 100',
-        14,
+        'MF = Masculino + Feminino (Total)   |   F = Feminino   |   Taxa Aprovação = (Aprovados ÷ Avaliados) × 100   |   Taxa Reprovação = (Reprovados ÷ Avaliados) × 100   |   Taxa Abandono = (Desistentes ÷ Matriculados) × 100',
+        10,
         finalY
       );
 
@@ -1588,13 +1699,16 @@ export function PerformanceView({
         </div>
       </div>
 
-      {/* Unified Summary Band — All 9 Indicators */}
+      {/* Unified Summary Band — All 9 Indicators (MF & F) */}
       <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-neutral-100 flex flex-wrap items-center justify-between gap-2">
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-bold text-neutral-900">
               Síntese do Aproveitamento · {activePeriod}
             </h3>
+            <span className="text-[11px] font-medium text-neutral-500">
+              (MF = Masculino + Feminino · F = Feminino)
+            </span>
           </div>
           <div className="text-xs text-neutral-500 flex flex-wrap items-center gap-2 tabular-nums">
             <span>{activeData.classeRows.filter((r) => r.level !== 'Sem Turma').length} classes</span>
@@ -1604,20 +1718,31 @@ export function PerformanceView({
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-amber-700 font-medium">
-                  {t.Nao_Avaliados} {t.Nao_Avaliados === 1 ? 'aluno sem notas no período' : 'alunos sem notas no período'}
+                  {t.Nao_Avaliados} {t.Nao_Avaliados === 1 ? 'aluno sem notas' : 'alunos sem notas'} (F: {t.Nao_Avaliados_F})
                 </span>
               </>
             )}
           </div>
         </div>
 
-        {/* 3 Primary Percentage Rates */}
+        {/* 3 Primary Percentage Rates (MF & F) */}
         <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-neutral-100 border-b border-neutral-100">
-          <div className="p-5" title="Taxa_Aprovacao">
+          <div className="p-5" title="Taxa_Aprovacao (MF e F)">
             <span className="text-xs font-medium text-neutral-500">Taxa de Aprovação</span>
-            <p className="text-3xl font-bold text-emerald-700 font-mono tabular-nums mt-1.5">
-              {formatPct(t.Taxa_Aprovacao)}
-            </p>
+            <div className="mt-1.5 flex items-baseline justify-between gap-4">
+              <div>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400 block">MF</span>
+                <p className="text-3xl font-bold text-emerald-700 font-mono tabular-nums">
+                  {formatPct(t.Taxa_Aprovacao)}
+                </p>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400 block">F</span>
+                <p className="text-xl font-bold text-emerald-600 font-mono tabular-nums">
+                  {formatPct(t.Taxa_Aprovacao_F)}
+                </p>
+              </div>
+            </div>
             <div className="w-full h-1.5 bg-neutral-100 rounded-full overflow-hidden mt-3">
               <div
                 className="h-full bg-emerald-600 rounded-full transition-all duration-300"
@@ -1625,15 +1750,26 @@ export function PerformanceView({
               />
             </div>
             <p className="text-xs text-neutral-500 tabular-nums mt-2">
-              {t.Aprovados} de {t.Avaliados} avaliados
+              MF: {t.Aprovados}/{t.Avaliados} avaliados · F: {t.Aprovados_F}/{t.Avaliados_F}
             </p>
           </div>
 
-          <div className="p-5" title="Taxa_Reprovacao">
+          <div className="p-5" title="Taxa_Reprovacao (MF e F)">
             <span className="text-xs font-medium text-neutral-500">Taxa de Reprovação</span>
-            <p className="text-3xl font-bold text-rose-700 font-mono tabular-nums mt-1.5">
-              {formatPct(t.Taxa_Reprovacao)}
-            </p>
+            <div className="mt-1.5 flex items-baseline justify-between gap-4">
+              <div>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400 block">MF</span>
+                <p className="text-3xl font-bold text-rose-700 font-mono tabular-nums">
+                  {formatPct(t.Taxa_Reprovacao)}
+                </p>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400 block">F</span>
+                <p className="text-xl font-bold text-rose-600 font-mono tabular-nums">
+                  {formatPct(t.Taxa_Reprovacao_F)}
+                </p>
+              </div>
+            </div>
             <div className="w-full h-1.5 bg-neutral-100 rounded-full overflow-hidden mt-3">
               <div
                 className="h-full bg-rose-600 rounded-full transition-all duration-300"
@@ -1641,15 +1777,26 @@ export function PerformanceView({
               />
             </div>
             <p className="text-xs text-neutral-500 tabular-nums mt-2">
-              {t.Reprovados} de {t.Avaliados} avaliados
+              MF: {t.Reprovados}/{t.Avaliados} avaliados · F: {t.Reprovados_F}/{t.Avaliados_F}
             </p>
           </div>
 
-          <div className="p-5" title="Taxa_Abandono">
+          <div className="p-5" title="Taxa_Abandono (MF e F)">
             <span className="text-xs font-medium text-neutral-500">Taxa de Abandono</span>
-            <p className="text-3xl font-bold text-amber-700 font-mono tabular-nums mt-1.5">
-              {formatPct(t.Taxa_Abandono)}
-            </p>
+            <div className="mt-1.5 flex items-baseline justify-between gap-4">
+              <div>
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400 block">MF</span>
+                <p className="text-3xl font-bold text-amber-700 font-mono tabular-nums">
+                  {formatPct(t.Taxa_Abandono)}
+                </p>
+              </div>
+              <div className="text-right">
+                <span className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400 block">F</span>
+                <p className="text-xl font-bold text-amber-600 font-mono tabular-nums">
+                  {formatPct(t.Taxa_Abandono_F)}
+                </p>
+              </div>
+            </div>
             <div className="w-full h-1.5 bg-neutral-100 rounded-full overflow-hidden mt-3">
               <div
                 className="h-full bg-amber-500 rounded-full transition-all duration-300"
@@ -1657,24 +1804,33 @@ export function PerformanceView({
               />
             </div>
             <p className="text-xs text-neutral-500 tabular-nums mt-2">
-              {t.Desistentes} de {t.Total_Matriculados} matriculados
+              MF: {t.Desistentes}/{t.Total_Matriculados} matriculados · F: {t.Desistentes_F}/{t.Total_Matriculados_F}
             </p>
           </div>
         </div>
 
-        {/* 6 Count Indicators */}
+        {/* 6 Count Indicators (MF & F) */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-neutral-100">
           {[
-            { label: 'Total Matriculados', code: 'Total_Matriculados', value: t.Total_Matriculados, color: 'text-neutral-900' },
-            { label: 'Avaliados', code: 'Avaliados', value: t.Avaliados, color: 'text-slate-800' },
-            { label: 'Aprovados', code: 'Aprovados', value: t.Aprovados, color: 'text-emerald-700' },
-            { label: 'Reprovados', code: 'Reprovados', value: t.Reprovados, color: 'text-rose-700' },
-            { label: 'Desistentes', code: 'Desistentes', value: t.Desistentes, color: 'text-amber-700' },
-            { label: 'Transferidos', code: 'Transferidos', value: t.Transferidos, color: 'text-indigo-700' }
+            { label: 'Total Matriculados', code: 'Total_Matriculados', mf: t.Total_Matriculados, f: t.Total_Matriculados_F, color: 'text-neutral-900' },
+            { label: 'Avaliados', code: 'Avaliados', mf: t.Avaliados, f: t.Avaliados_F, color: 'text-slate-800' },
+            { label: 'Aprovados', code: 'Aprovados', mf: t.Aprovados, f: t.Aprovados_F, color: 'text-emerald-700' },
+            { label: 'Reprovados', code: 'Reprovados', mf: t.Reprovados, f: t.Reprovados_F, color: 'text-rose-700' },
+            { label: 'Desistentes', code: 'Desistentes', mf: t.Desistentes, f: t.Desistentes_F, color: 'text-amber-700' },
+            { label: 'Transferidos', code: 'Transferidos', mf: t.Transferidos, f: t.Transferidos_F, color: 'text-indigo-700' }
           ].map((item) => (
-            <div key={item.code} title={item.code} className="px-5 py-4">
+            <div key={item.code} title={`${item.code} (MF e F)`} className="px-4 py-3.5">
               <p className="text-xs font-medium text-neutral-500 truncate">{item.label}</p>
-              <p className={`text-2xl font-bold font-mono tabular-nums mt-1 ${item.color}`}>{item.value}</p>
+              <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-semibold text-neutral-400 uppercase block">MF</span>
+                  <span className={`text-xl font-bold font-mono tabular-nums ${item.color}`}>{item.mf}</span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] font-semibold text-neutral-400 uppercase block">F</span>
+                  <span className="text-base font-semibold font-mono tabular-nums text-neutral-700">{item.f}</span>
+                </div>
+              </div>
             </div>
           ))}
         </div>
@@ -1683,33 +1839,51 @@ export function PerformanceView({
       {/* Main Content: Single Period OR Comparative */}
       {periodMode === 'Comparativo' ? (
         <div className="space-y-6">
-          {/* Period-by-Period Summary Table */}
+          {/* Period-by-Period Summary Table (MF & F) */}
           <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-neutral-100">
               <h3 className="text-sm font-bold text-neutral-900">
                 Resumo Comparativo por Período (Trimestral e Anual)
               </h3>
               <p className="text-xs text-neutral-500 mt-0.5">
-                Todos os indicadores consolidados para o universo seleccionado
+                Todos os indicadores desagregados em MF (Total) e F (Feminino)
               </p>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[820px]">
+              <table className="w-full text-left border-collapse min-w-[1180px]">
                 <thead>
-                  <tr className="bg-neutral-50 border-b border-neutral-200 text-xs font-semibold text-neutral-600">
-                    <th className="px-5 py-3.5">Período</th>
-                    <th className="px-3 py-3.5 text-right">Matriculados</th>
-                    <th className="px-3 py-3.5 text-right">Avaliados</th>
-                    <th className="px-3 py-3.5 text-right">Aprovados</th>
-                    <th className="px-3 py-3.5 text-right">Reprovados</th>
-                    <th className="px-3 py-3.5 text-right">Desistentes</th>
-                    <th className="px-3 py-3.5 text-right">Transferidos</th>
-                    <th className="px-3 py-3.5 text-right">Taxa Aprov.</th>
-                    <th className="px-3 py-3.5 text-right">Taxa Reprov.</th>
-                    <th className="px-5 py-3.5 text-right">Taxa Aband.</th>
+                  <tr className="bg-neutral-50 border-b border-neutral-200 text-xs font-semibold text-neutral-700">
+                    <th rowSpan={2} className="px-5 py-3 border-r border-neutral-200">Período</th>
+                    {[
+                      'Matriculados',
+                      'Avaliados',
+                      'Aprovados',
+                      'Reprovados',
+                      'Desistentes',
+                      'Transferidos',
+                      'Taxa Aprov.',
+                      'Taxa Reprov.',
+                      'Taxa Aband.'
+                    ].map((lbl, idx) => (
+                      <th
+                        key={lbl}
+                        colSpan={2}
+                        className={`px-2 py-2.5 text-center ${idx < 8 ? 'border-r border-neutral-200' : ''}`}
+                      >
+                        {lbl}
+                      </th>
+                    ))}
+                  </tr>
+                  <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500">
+                    {Array.from({ length: 9 }).map((_, idx) => (
+                      <React.Fragment key={idx}>
+                        <th className="px-2 py-1.5 text-right">MF</th>
+                        <th className={`px-2 py-1.5 text-right ${idx < 8 ? 'border-r border-neutral-200' : 'pr-4'}`}>F</th>
+                      </React.Fragment>
+                    ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-neutral-100 text-sm">
+                <tbody className="divide-y divide-neutral-100 text-xs sm:text-sm">
                   {PERIODS.map((p) => {
                     const m = allPeriodData[p].totals;
                     const isAnnual = p === 'Anual';
@@ -1721,16 +1895,25 @@ export function PerformanceView({
                           isAnnual ? 'bg-slate-50/70 font-semibold' : ''
                         }`}
                       >
-                        <td className="px-5 py-3.5 text-neutral-900 font-semibold">{p}</td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-neutral-900">{m.Total_Matriculados}</td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-neutral-700">{m.Avaliados}</td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-emerald-700 font-semibold">{m.Aprovados}</td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-rose-700 font-semibold">{m.Reprovados}</td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-amber-700">{m.Desistentes}</td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-indigo-700">{m.Transferidos}</td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-emerald-700 font-semibold">{formatPct(m.Taxa_Aprovacao)}</td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-rose-700 font-semibold">{formatPct(m.Taxa_Reprovacao)}</td>
-                        <td className="px-5 py-3.5 text-right font-mono tabular-nums text-amber-700">{formatPct(m.Taxa_Abandono)}</td>
+                        <td className="px-5 py-3 text-neutral-900 font-semibold border-r border-neutral-100 whitespace-nowrap">{p}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-900">{m.Total_Matriculados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-600 border-r border-neutral-100">{m.Total_Matriculados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-800">{m.Avaliados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-600 border-r border-neutral-100">{m.Avaliados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">{m.Aprovados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-100">{m.Aprovados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-700 font-semibold">{m.Reprovados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-100">{m.Reprovados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-700">{m.Desistentes}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-600 border-r border-neutral-100">{m.Desistentes_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-indigo-700">{m.Transferidos}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-indigo-600 border-r border-neutral-100">{m.Transferidos_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">{formatPct(m.Taxa_Aprovacao)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-100">{formatPct(m.Taxa_Aprovacao_F)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-700 font-semibold">{formatPct(m.Taxa_Reprovacao)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-100">{formatPct(m.Taxa_Reprovacao_F)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-700">{formatPct(m.Taxa_Abandono)}</td>
+                        <td className="px-2 pr-4 py-3 text-right font-mono tabular-nums text-amber-600">{formatPct(m.Taxa_Abandono_F)}</td>
                       </tr>
                     );
                   })}
@@ -1739,27 +1922,27 @@ export function PerformanceView({
             </div>
           </div>
 
-          {/* Per-Group Comparative Matrix */}
+          {/* Per-Group Comparative Matrix (MF & F in every indicator) */}
           <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-neutral-100">
               <h3 className="text-sm font-bold text-neutral-900">
                 Evolução {groupBy === 'classe' ? 'por Classe' : 'por Turma'} (1ºT, 2ºT, 3ºT e Anual)
               </h3>
               <p className="text-xs text-neutral-500 mt-0.5">
-                Comparação directa de avaliados, aprovados e taxa de aprovação ao longo do ano lectivo
+                Comparação directa ao longo do ano lectivo com MF (Total) e F (Feminino) por indicador
               </p>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[1040px]">
+              <table className="w-full text-left border-collapse min-w-[1160px]">
                 <thead>
                   <tr className="bg-neutral-50 border-b border-neutral-200 text-xs font-semibold text-neutral-600">
                     <th rowSpan={2} className="px-5 py-3 border-r border-neutral-200">
                       {groupBy === 'classe' ? 'Classe' : 'Turma'}
                     </th>
-                    <th rowSpan={2} className="px-2.5 py-3 text-right">Matr.</th>
-                    <th rowSpan={2} className="px-2.5 py-3 text-right">Des.</th>
-                    <th rowSpan={2} className="px-2.5 py-3 text-right">Trans.</th>
-                    <th rowSpan={2} className="px-2.5 py-3 text-right border-r border-neutral-200">Tx. Aband.</th>
+                    <th rowSpan={2} className="px-2.5 py-3 text-right">Matr. (MF/F)</th>
+                    <th rowSpan={2} className="px-2.5 py-3 text-right">Des. (MF/F)</th>
+                    <th rowSpan={2} className="px-2.5 py-3 text-right">Trans. (MF/F)</th>
+                    <th rowSpan={2} className="px-2.5 py-3 text-right border-r border-neutral-200">Tx. Ab. (MF/F)</th>
                     <th colSpan={3} className="px-2 py-2 text-center border-r border-neutral-200">1º Trimestre</th>
                     <th colSpan={3} className="px-2 py-2 text-center border-r border-neutral-200">2º Trimestre</th>
                     <th colSpan={3} className="px-2 py-2 text-center border-r border-neutral-200">3º Trimestre</th>
@@ -1784,26 +1967,38 @@ export function PerformanceView({
                 <tbody className="divide-y divide-neutral-100 text-xs">
                   {comparativeMatrix.map((row) => (
                     <tr key={row.key} className="hover:bg-neutral-50 transition-colors">
-                      <td className="px-5 py-3 border-r border-neutral-100">
+                      <td className="px-5 py-2.5 border-r border-neutral-100">
                         <p className="font-semibold text-neutral-900">{row.label}</p>
                         <p className="text-[11px] text-neutral-400">{row.meta}</p>
                       </td>
-                      <td className="px-2.5 py-3 text-right font-mono tabular-nums text-neutral-900">{row.Total_Matriculados}</td>
-                      <td className="px-2.5 py-3 text-right font-mono tabular-nums text-amber-700">{row.Desistentes}</td>
-                      <td className="px-2.5 py-3 text-right font-mono tabular-nums text-indigo-700">{row.Transferidos}</td>
-                      <td className="px-2.5 py-3 text-right font-mono tabular-nums text-amber-700 border-r border-neutral-100">
-                        {formatPct(row.Taxa_Abandono)}
+                      <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-neutral-900">
+                        <span className="font-semibold">{row.Total_Matriculados}</span>
+                        <span className="block text-[10px] text-neutral-500">F: {row.Total_Matriculados_F}</span>
+                      </td>
+                      <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-700">
+                        <span>{row.Desistentes}</span>
+                        <span className="block text-[10px] text-amber-600/80">F: {row.Desistentes_F}</span>
+                      </td>
+                      <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-indigo-700">
+                        <span>{row.Transferidos}</span>
+                        <span className="block text-[10px] text-indigo-600/80">F: {row.Transferidos_F}</span>
+                      </td>
+                      <td className="px-2.5 py-2.5 text-right font-mono tabular-nums text-amber-700 border-r border-neutral-100">
+                        <span>{formatPct(row.Taxa_Abandono)}</span>
+                        <span className="block text-[10px] text-amber-600/80">F: {formatPct(row.Taxa_Abandono_F)}</span>
                       </td>
                       {[row.t1, row.t2, row.t3, row.anual].map((pm, idx) => (
                         <React.Fragment key={idx}>
-                          <td className={`px-2 py-3 text-right font-mono tabular-nums text-neutral-600 ${idx === 3 ? 'bg-slate-50/70' : ''}`}>
-                            {pm.Avaliados}
+                          <td className={`px-2 py-2.5 text-right font-mono tabular-nums text-neutral-700 ${idx === 3 ? 'bg-slate-50/70' : ''}`}>
+                            <span>{pm.Avaliados}</span>
+                            <span className="block text-[10px] text-neutral-400">F: {pm.Avaliados_F}</span>
                           </td>
-                          <td className={`px-2 py-3 text-right font-mono tabular-nums text-emerald-700 ${idx === 3 ? 'bg-slate-50/70 font-semibold' : ''}`}>
-                            {pm.Aprovados}
+                          <td className={`px-2 py-2.5 text-right font-mono tabular-nums text-emerald-700 ${idx === 3 ? 'bg-slate-50/70 font-semibold' : ''}`}>
+                            <span>{pm.Aprovados}</span>
+                            <span className="block text-[10px] text-emerald-600/80 font-normal">F: {pm.Aprovados_F}</span>
                           </td>
                           <td
-                            className={`px-2 py-3 text-right font-mono tabular-nums font-semibold ${
+                            className={`px-2 py-2.5 text-right font-mono tabular-nums font-semibold ${
                               pm.Avaliados === 0
                                 ? 'text-neutral-400'
                                 : pm.Taxa_Aprovacao >= 70
@@ -1813,7 +2008,10 @@ export function PerformanceView({
                                 : 'text-rose-700'
                             } ${idx < 3 ? 'border-r border-neutral-100' : 'bg-slate-50/70 pr-4'}`}
                           >
-                            {pm.Avaliados > 0 ? formatPct(pm.Taxa_Aprovacao) : '—'}
+                            <span>{pm.Avaliados > 0 ? formatPct(pm.Taxa_Aprovacao) : '—'}</span>
+                            <span className="block text-[10px] font-normal text-neutral-500">
+                              {pm.Avaliados_F > 0 ? `F: ${formatPct(pm.Taxa_Aprovacao_F)}` : 'F: —'}
+                            </span>
                           </td>
                         </React.Fragment>
                       ))}
@@ -1832,7 +2030,7 @@ export function PerformanceView({
           </div>
         </div>
       ) : (
-        /* Single Period Detailed Table (Por Turma / Por Classe) */
+        /* Single Period Detailed Table (Por Turma / Por Classe) with MF and F per Indicator */
         <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
           <div className="px-5 py-4 border-b border-neutral-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -1840,17 +2038,17 @@ export function PerformanceView({
                 Mapa de Aproveitamento {groupBy === 'classe' ? 'por Classe' : 'por Turma'} — {periodMode}
               </h3>
               <p className="text-xs text-neutral-500 mt-0.5">
-                Clique numa linha para consultar o detalhe individual de alunos{groupBy === 'turma' ? ' e por disciplina' : ''}
+                Cada indicador integra MF (Masculino + Feminino) e F (Feminino) · Clique numa linha para detalhe{groupBy === 'turma' ? ' de alunos e por disciplina' : ''}
               </p>
             </div>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[960px]">
+            <table className="w-full text-left border-collapse min-w-[1340px]">
               <thead>
-                <tr className="bg-neutral-50 border-b border-neutral-200 text-xs font-semibold text-neutral-600">
-                  <th className="px-4 py-3.5 w-10 text-neutral-400">#</th>
-                  <th className="px-4 py-3.5">
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-xs font-semibold text-neutral-700">
+                  <th rowSpan={2} className="px-3.5 py-3 w-9 text-neutral-400 border-r border-neutral-100">#</th>
+                  <th rowSpan={2} className="px-4 py-3 border-r border-neutral-100">
                     <button
                       type="button"
                       onClick={() => toggleSort('label')}
@@ -1861,9 +2059,9 @@ export function PerformanceView({
                     </button>
                   </th>
                   {groupBy === 'turma' ? (
-                    <th className="px-3 py-3.5 text-neutral-500 font-medium">Classe · Turno</th>
+                    <th rowSpan={2} className="px-3 py-3 text-neutral-500 font-medium border-r border-neutral-200">Classe · Turno</th>
                   ) : (
-                    <th className="px-3 py-3.5 text-center text-neutral-500 font-medium">Turmas</th>
+                    <th rowSpan={2} className="px-3 py-3 text-center text-neutral-500 font-medium border-r border-neutral-200">Turmas</th>
                   )}
                   {(
                     [
@@ -1877,23 +2075,68 @@ export function PerformanceView({
                       ['Taxa_Reprovacao', 'Taxa Reprov.'],
                       ['Taxa_Abandono', 'Taxa Aband.']
                     ] as Array<[SortKey, string]>
-                  ).map(([key, label]) => (
-                    <th key={key} className="px-3 py-3.5 text-right" title={key}>
+                  ).map(([key, label], idx) => (
+                    <th
+                      key={key}
+                      colSpan={2}
+                      className={`px-2 py-2.5 text-center whitespace-nowrap ${idx < 8 ? 'border-r border-neutral-200' : ''}`}
+                      title={`${key} (MF e F)`}
+                    >
                       <button
                         type="button"
                         onClick={() => toggleSort(key)}
-                        className="inline-flex items-center justify-end gap-1 hover:text-neutral-900 cursor-pointer ml-auto whitespace-nowrap"
+                        className="inline-flex items-center justify-center gap-1 hover:text-neutral-900 cursor-pointer"
                       >
                         <span>{label}</span>
                         {renderSortIcon(key)}
                       </button>
                     </th>
                   ))}
-                  <th className="no-print px-3 py-3.5 w-8" />
+                  <th rowSpan={2} className="no-print px-2.5 py-3 w-8" />
+                </tr>
+                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-semibold text-neutral-500">
+                  {(
+                    [
+                      ['Total_Matriculados', 'Total_Matriculados_F'],
+                      ['Avaliados', 'Avaliados_F'],
+                      ['Aprovados', 'Aprovados_F'],
+                      ['Reprovados', 'Reprovados_F'],
+                      ['Desistentes', 'Desistentes_F'],
+                      ['Transferidos', 'Transferidos_F'],
+                      ['Taxa_Aprovacao', 'Taxa_Aprovacao_F'],
+                      ['Taxa_Reprovacao', 'Taxa_Reprovacao_F'],
+                      ['Taxa_Abandono', 'Taxa_Abandono_F']
+                    ] as Array<[SortKey, SortKey]>
+                  ).map(([mfKey, fKey], idx) => (
+                    <React.Fragment key={mfKey}>
+                      <th className="px-2 py-1.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort(mfKey)}
+                          className={`inline-flex items-center gap-0.5 hover:text-neutral-900 cursor-pointer ml-auto ${
+                            sortKey === mfKey ? 'text-neutral-900 font-bold' : ''
+                          }`}
+                        >
+                          MF
+                        </button>
+                      </th>
+                      <th className={`px-2 py-1.5 text-right ${idx < 8 ? 'border-r border-neutral-200' : ''}`}>
+                        <button
+                          type="button"
+                          onClick={() => toggleSort(fKey)}
+                          className={`inline-flex items-center gap-0.5 hover:text-neutral-900 cursor-pointer ml-auto ${
+                            sortKey === fKey ? 'text-neutral-900 font-bold' : ''
+                          }`}
+                        >
+                          F
+                        </button>
+                      </th>
+                    </React.Fragment>
+                  ))}
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-neutral-100 text-sm">
+              <tbody className="divide-y divide-neutral-100 text-xs sm:text-sm">
                 {groupBy === 'turma'
                   ? sortedTurmaRows.map((row, idx) => (
                       <tr
@@ -1906,46 +2149,37 @@ export function PerformanceView({
                         }}
                         className="hover:bg-neutral-50 transition-colors cursor-pointer group"
                       >
-                        <td className="px-4 py-3.5 text-xs font-mono tabular-nums text-neutral-400">{idx + 1}</td>
-                        <td className="px-4 py-3.5">
-                          <p className="font-semibold text-neutral-900 group-hover:text-emerald-700 transition-colors">
+                        <td className="px-3.5 py-3 text-xs font-mono tabular-nums text-neutral-400 border-r border-neutral-100">{idx + 1}</td>
+                        <td className="px-4 py-3 border-r border-neutral-100">
+                          <p className="font-semibold text-neutral-900 group-hover:text-emerald-700 transition-colors whitespace-nowrap">
                             {row.name}
                           </p>
                           {row.room && row.room !== '—' && (
-                            <p className="text-xs text-neutral-400">{row.room}</p>
+                            <p className="text-[11px] text-neutral-400">{row.room}</p>
                           )}
                         </td>
-                        <td className="px-3 py-3.5 text-xs text-neutral-500 whitespace-nowrap">
+                        <td className="px-3 py-3 text-xs text-neutral-500 whitespace-nowrap border-r border-neutral-200">
                           {row.level} · {row.shift}
                         </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-neutral-900">
-                          {row.Total_Matriculados}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-neutral-700">
-                          {row.Avaliados}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
-                          {row.Aprovados}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-rose-700">
-                          {row.Reprovados}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-amber-700">
-                          {row.Desistentes}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-indigo-700">
-                          {row.Transferidos}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
-                          {formatPct(row.Taxa_Aprovacao)}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-rose-700">
-                          {formatPct(row.Taxa_Reprovacao)}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-amber-700">
-                          {formatPct(row.Taxa_Abandono)}
-                        </td>
-                        <td className="no-print px-3 py-3.5 text-neutral-300 group-hover:text-neutral-600">
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-neutral-900">{row.Total_Matriculados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-600 border-r border-neutral-100">{row.Total_Matriculados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-800">{row.Avaliados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-600 border-r border-neutral-100">{row.Avaliados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-emerald-700">{row.Aprovados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-100">{row.Aprovados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-rose-700">{row.Reprovados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-100">{row.Reprovados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-700">{row.Desistentes}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-600 border-r border-neutral-100">{row.Desistentes_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-indigo-700">{row.Transferidos}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-indigo-600 border-r border-neutral-100">{row.Transferidos_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-emerald-700">{formatPct(row.Taxa_Aprovacao)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-100">{formatPct(row.Taxa_Aprovacao_F)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-rose-700">{formatPct(row.Taxa_Reprovacao)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-100">{formatPct(row.Taxa_Reprovacao_F)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-700">{formatPct(row.Taxa_Abandono)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-600">{formatPct(row.Taxa_Abandono_F)}</td>
+                        <td className="no-print px-2.5 py-3 text-neutral-300 group-hover:text-neutral-600">
                           <ChevronRight size={15} />
                         </td>
                       </tr>
@@ -1961,41 +2195,32 @@ export function PerformanceView({
                         }}
                         className="hover:bg-neutral-50 transition-colors cursor-pointer group"
                       >
-                        <td className="px-4 py-3.5 text-xs font-mono tabular-nums text-neutral-400">{idx + 1}</td>
-                        <td className="px-4 py-3.5 font-semibold text-neutral-900 group-hover:text-emerald-700 transition-colors">
+                        <td className="px-3.5 py-3 text-xs font-mono tabular-nums text-neutral-400 border-r border-neutral-100">{idx + 1}</td>
+                        <td className="px-4 py-3 font-semibold text-neutral-900 group-hover:text-emerald-700 transition-colors border-r border-neutral-100 whitespace-nowrap">
                           {row.level}
                         </td>
-                        <td className="px-3 py-3.5 text-center font-mono tabular-nums text-xs text-neutral-500">
+                        <td className="px-3 py-3 text-center font-mono tabular-nums text-xs text-neutral-500 border-r border-neutral-200">
                           {row.turmaCount}
                         </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-neutral-900">
-                          {row.Total_Matriculados}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-neutral-700">
-                          {row.Avaliados}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
-                          {row.Aprovados}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-rose-700">
-                          {row.Reprovados}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-amber-700">
-                          {row.Desistentes}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-indigo-700">
-                          {row.Transferidos}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-emerald-700">
-                          {formatPct(row.Taxa_Aprovacao)}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums font-semibold text-rose-700">
-                          {formatPct(row.Taxa_Reprovacao)}
-                        </td>
-                        <td className="px-3 py-3.5 text-right font-mono tabular-nums text-amber-700">
-                          {formatPct(row.Taxa_Abandono)}
-                        </td>
-                        <td className="no-print px-3 py-3.5 text-neutral-300 group-hover:text-neutral-600">
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-neutral-900">{row.Total_Matriculados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-600 border-r border-neutral-100">{row.Total_Matriculados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-800">{row.Avaliados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-600 border-r border-neutral-100">{row.Avaliados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-emerald-700">{row.Aprovados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-100">{row.Aprovados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-rose-700">{row.Reprovados}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-100">{row.Reprovados_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-700">{row.Desistentes}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-600 border-r border-neutral-100">{row.Desistentes_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-indigo-700">{row.Transferidos}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-indigo-600 border-r border-neutral-100">{row.Transferidos_F}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-emerald-700">{formatPct(row.Taxa_Aprovacao)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-100">{formatPct(row.Taxa_Aprovacao_F)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums font-semibold text-rose-700">{formatPct(row.Taxa_Reprovacao)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-100">{formatPct(row.Taxa_Reprovacao_F)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-700">{formatPct(row.Taxa_Abandono)}</td>
+                        <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-600">{formatPct(row.Taxa_Abandono_F)}</td>
+                        <td className="no-print px-2.5 py-3 text-neutral-300 group-hover:text-neutral-600">
                           <ChevronRight size={15} />
                         </td>
                       </tr>
@@ -2003,7 +2228,7 @@ export function PerformanceView({
 
                 {(groupBy === 'turma' ? sortedTurmaRows.length : sortedClasseRows.length) === 0 && (
                   <tr>
-                    <td colSpan={13} className="px-6 py-12 text-center text-sm text-neutral-500">
+                    <td colSpan={22} className="px-6 py-12 text-center text-sm text-neutral-500">
                       Nenhum registo encontrado para os filtros seleccionados.
                     </td>
                   </tr>
@@ -2012,24 +2237,33 @@ export function PerformanceView({
 
               {(groupBy === 'turma' ? sortedTurmaRows.length : sortedClasseRows.length) > 0 && (
                 <tfoot>
-                  <tr className="bg-slate-50 border-t-2 border-neutral-200 text-sm font-bold text-neutral-900">
-                    <td className="px-4 py-3.5" />
-                    <td className="px-4 py-3.5">TOTAL GERAL</td>
-                    <td className="px-3 py-3.5 text-xs text-neutral-500 text-center font-medium">
+                  <tr className="bg-slate-50 border-t-2 border-neutral-200 text-xs sm:text-sm font-bold text-neutral-900">
+                    <td className="px-3.5 py-3 border-r border-neutral-100" />
+                    <td className="px-4 py-3 border-r border-neutral-100 whitespace-nowrap">TOTAL GERAL</td>
+                    <td className="px-3 py-3 text-xs text-neutral-500 text-center font-medium border-r border-neutral-200 whitespace-nowrap">
                       {groupBy === 'classe'
                         ? activeData.turmaRows.filter((tr) => !tr.isUnassigned).length
                         : `${activeData.turmaRows.filter((tr) => !tr.isUnassigned).length} turmas`}
                     </td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums">{t.Total_Matriculados}</td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums">{t.Avaliados}</td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums text-emerald-700">{t.Aprovados}</td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums text-rose-700">{t.Reprovados}</td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums text-amber-700">{t.Desistentes}</td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums text-indigo-700">{t.Transferidos}</td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums text-emerald-700">{formatPct(t.Taxa_Aprovacao)}</td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums text-rose-700">{formatPct(t.Taxa_Reprovacao)}</td>
-                    <td className="px-3 py-3.5 text-right font-mono tabular-nums text-amber-700">{formatPct(t.Taxa_Abandono)}</td>
-                    <td className="no-print px-3 py-3.5" />
+                    <td className="px-2 py-3 text-right font-mono tabular-nums">{t.Total_Matriculados}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-600 border-r border-neutral-200">{t.Total_Matriculados_F}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums">{t.Avaliados}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-neutral-600 border-r border-neutral-200">{t.Avaliados_F}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-700">{t.Aprovados}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-200">{t.Aprovados_F}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-700">{t.Reprovados}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-200">{t.Reprovados_F}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-700">{t.Desistentes}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-600 border-r border-neutral-200">{t.Desistentes_F}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-indigo-700">{t.Transferidos}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-indigo-600 border-r border-neutral-200">{t.Transferidos_F}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-700">{formatPct(t.Taxa_Aprovacao)}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-200">{formatPct(t.Taxa_Aprovacao_F)}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-700">{formatPct(t.Taxa_Reprovacao)}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-200">{formatPct(t.Taxa_Reprovacao_F)}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-700">{formatPct(t.Taxa_Abandono)}</td>
+                    <td className="px-2 py-3 text-right font-mono tabular-nums text-amber-600">{formatPct(t.Taxa_Abandono_F)}</td>
+                    <td className="no-print px-2.5 py-3" />
                   </tr>
                 </tfoot>
               )}
@@ -2037,6 +2271,10 @@ export function PerformanceView({
           </div>
 
           <div className="px-5 py-3 border-t border-neutral-100 bg-neutral-50/60 text-[11px] text-neutral-500 flex flex-wrap gap-x-4 gap-y-1">
+            <span>MF = Masculino + Feminino (Total)</span>
+            <span>·</span>
+            <span>F = Feminino</span>
+            <span>·</span>
             <span>Taxa_Aprovacao = (Aprovados ÷ Avaliados) × 100</span>
             <span>·</span>
             <span>Taxa_Reprovacao = (Reprovados ÷ Avaliados) × 100</span>
@@ -2115,16 +2353,17 @@ export function PerformanceView({
                   <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
                   {chartMode === 'taxas' ? (
                     <>
-                      <Bar dataKey="Taxa_Aprovacao" name="Taxa Aprovação" fill="#059669" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="Taxa_Reprovacao" name="Taxa Reprovação" fill="#e11d48" radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="Taxa_Abandono" name="Taxa Abandono" fill="#d97706" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Taxa_Aprovacao" name="Taxa Aprovação (MF)" fill="#059669" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Taxa_Aprovacao_F" name="Taxa Aprovação (F)" fill="#34d399" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Taxa_Reprovacao" name="Taxa Reprovação (MF)" fill="#e11d48" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Taxa_Abandono" name="Taxa Abandono (MF)" fill="#d97706" radius={[4, 4, 0, 0]} />
                     </>
                   ) : (
                     <>
-                      <Bar dataKey="Aprovados" fill="#059669" stackId="a" />
-                      <Bar dataKey="Reprovados" fill="#e11d48" stackId="a" />
-                      <Bar dataKey="Desistentes" fill="#d97706" stackId="a" />
-                      <Bar dataKey="Transferidos" fill="#4f46e5" stackId="a" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="Aprovados" name="Aprovados (MF)" fill="#059669" stackId="a" />
+                      <Bar dataKey="Reprovados" name="Reprovados (MF)" fill="#e11d48" stackId="a" />
+                      <Bar dataKey="Desistentes" name="Desistentes (MF)" fill="#d97706" stackId="a" />
+                      <Bar dataKey="Transferidos" name="Transferidos (MF)" fill="#4f46e5" stackId="a" radius={[4, 4, 0, 0]} />
                     </>
                   )}
                 </BarChart>
@@ -2141,7 +2380,7 @@ export function PerformanceView({
           <div className="mb-5">
             <h3 className="text-sm font-bold text-neutral-900">Evolução Trimestral e Anual</h3>
             <p className="text-xs text-neutral-500 mt-0.5">
-              Variação percentual das taxas nos 3 trimestres e resultado anual
+              Variação percentual das taxas (MF e F) nos 3 trimestres e resultado anual
             </p>
           </div>
           <div className="h-[300px] w-full">
@@ -2163,7 +2402,7 @@ export function PerformanceView({
                 <Line
                   type="monotone"
                   dataKey="Taxa_Aprovacao"
-                  name="Taxa Aprovação"
+                  name="Aprovação (MF)"
                   stroke="#059669"
                   strokeWidth={2.5}
                   dot={{ r: 4 }}
@@ -2171,8 +2410,17 @@ export function PerformanceView({
                 />
                 <Line
                   type="monotone"
+                  dataKey="Taxa_Aprovacao_F"
+                  name="Aprovação (F)"
+                  stroke="#10b981"
+                  strokeWidth={2}
+                  strokeDasharray="5 3"
+                  dot={{ r: 3.5 }}
+                />
+                <Line
+                  type="monotone"
                   dataKey="Taxa_Reprovacao"
-                  name="Taxa Reprovação"
+                  name="Reprovação (MF)"
                   stroke="#e11d48"
                   strokeWidth={2.5}
                   dot={{ r: 4 }}
@@ -2181,7 +2429,7 @@ export function PerformanceView({
                 <Line
                   type="monotone"
                   dataKey="Taxa_Abandono"
-                  name="Taxa Abandono"
+                  name="Abandono (MF)"
                   stroke="#d97706"
                   strokeWidth={2}
                   strokeDasharray="4 4"
@@ -2227,11 +2475,11 @@ export function PerformanceView({
                   {detailTarget.type === 'turma' ? detailTarget.row.name : detailTarget.row.level} · {activePeriod}
                 </h3>
                 <p className="text-xs text-neutral-500 mt-0.5 tabular-nums">
-                  {detailTarget.row.Total_Matriculados} matriculados · {detailTarget.row.Avaliados} avaliados ·{' '}
-                  {detailTarget.row.Aprovados} aprovados ({formatPct(detailTarget.row.Taxa_Aprovacao)}) ·{' '}
-                  {detailTarget.row.Reprovados} reprovados ({formatPct(detailTarget.row.Taxa_Reprovacao)}) ·{' '}
-                  {detailTarget.row.Desistentes} desistentes ({formatPct(detailTarget.row.Taxa_Abandono)}) ·{' '}
-                  {detailTarget.row.Transferidos} transferidos
+                  Matr.: {detailTarget.row.Total_Matriculados} (F: {detailTarget.row.Total_Matriculados_F}) · Aval.: {detailTarget.row.Avaliados} (F: {detailTarget.row.Avaliados_F}) ·{' '}
+                  Aprov.: {detailTarget.row.Aprovados} (F: {detailTarget.row.Aprovados_F} · {formatPct(detailTarget.row.Taxa_Aprovacao)}) ·{' '}
+                  Reprov.: {detailTarget.row.Reprovados} (F: {detailTarget.row.Reprovados_F} · {formatPct(detailTarget.row.Taxa_Reprovacao)}) ·{' '}
+                  Desist.: {detailTarget.row.Desistentes} (F: {detailTarget.row.Desistentes_F} · {formatPct(detailTarget.row.Taxa_Abandono)}) ·{' '}
+                  Transf.: {detailTarget.row.Transferidos} (F: {detailTarget.row.Transferidos_F})
                 </p>
               </div>
               <button
@@ -2348,35 +2596,62 @@ export function PerformanceView({
               </>
             ) : (
               detailTarget.type === 'turma' && (
-                <div className="overflow-y-auto flex-1">
-                  <table className="w-full text-left border-collapse min-w-[760px]">
+                <div className="overflow-auto flex-1">
+                  <table className="w-full text-left border-collapse min-w-[1160px]">
                     <thead className="sticky top-0 bg-neutral-50 border-b border-neutral-200 text-xs font-semibold text-neutral-600">
                       <tr>
-                        <th className="px-5 py-3">Disciplina</th>
-                        <th className="px-3 py-3 text-right">Matriculados</th>
-                        <th className="px-3 py-3 text-right">Avaliados</th>
-                        <th className="px-3 py-3 text-right">Aprovados</th>
-                        <th className="px-3 py-3 text-right">Reprovados</th>
-                        <th className="px-3 py-3 text-right">Desistentes</th>
-                        <th className="px-3 py-3 text-right">Transferidos</th>
-                        <th className="px-3 py-3 text-right">Tx. Aprov.</th>
-                        <th className="px-3 py-3 text-right">Tx. Reprov.</th>
-                        <th className="px-5 py-3 text-right">Tx. Aband.</th>
+                        <th rowSpan={2} className="px-4 py-2.5 border-r border-neutral-200">Disciplina</th>
+                        {[
+                          'Matriculados',
+                          'Avaliados',
+                          'Aprovados',
+                          'Reprovados',
+                          'Desistentes',
+                          'Transferidos',
+                          'Tx. Aprov.',
+                          'Tx. Reprov.',
+                          'Tx. Aband.'
+                        ].map((lbl, idx) => (
+                          <th
+                            key={lbl}
+                            colSpan={2}
+                            className={`px-2 py-2 text-center whitespace-nowrap ${idx < 8 ? 'border-r border-neutral-200' : ''}`}
+                          >
+                            {lbl}
+                          </th>
+                        ))}
+                      </tr>
+                      <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-medium text-neutral-500">
+                        {Array.from({ length: 9 }).map((_, idx) => (
+                          <React.Fragment key={idx}>
+                            <th className="px-2 py-1.5 text-right">MF</th>
+                            <th className={`px-2 py-1.5 text-right ${idx < 8 ? 'border-r border-neutral-200' : 'pr-4'}`}>F</th>
+                          </React.Fragment>
+                        ))}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-neutral-100 text-xs">
                       {detailTarget.row.subjectBreakdown.map((sb) => (
                         <tr key={sb.subject} className="hover:bg-neutral-50">
-                          <td className="px-5 py-3 font-semibold text-neutral-900">{sb.subject}</td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums">{sb.Total_Matriculados}</td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums">{sb.Avaliados}</td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">{sb.Aprovados}</td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums text-rose-700 font-semibold">{sb.Reprovados}</td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums text-amber-700">{sb.Desistentes}</td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums text-indigo-700">{sb.Transferidos}</td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums text-emerald-700 font-semibold">{formatPct(sb.Taxa_Aprovacao)}</td>
-                          <td className="px-3 py-3 text-right font-mono tabular-nums text-rose-700 font-semibold">{formatPct(sb.Taxa_Reprovacao)}</td>
-                          <td className="px-5 py-3 text-right font-mono tabular-nums text-amber-700">{formatPct(sb.Taxa_Abandono)}</td>
+                          <td className="px-4 py-2.5 font-semibold text-neutral-900 border-r border-neutral-100 whitespace-nowrap">{sb.subject}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums">{sb.Total_Matriculados}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-neutral-500 border-r border-neutral-100">{sb.Total_Matriculados_F}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums">{sb.Avaliados}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-neutral-500 border-r border-neutral-100">{sb.Avaliados_F}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-emerald-700 font-semibold">{sb.Aprovados}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-100">{sb.Aprovados_F}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-rose-700 font-semibold">{sb.Reprovados}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-100">{sb.Reprovados_F}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-amber-700">{sb.Desistentes}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-amber-600 border-r border-neutral-100">{sb.Desistentes_F}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-indigo-700">{sb.Transferidos}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-indigo-600 border-r border-neutral-100">{sb.Transferidos_F}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-emerald-700 font-semibold">{formatPct(sb.Taxa_Aprovacao)}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-emerald-600 border-r border-neutral-100">{formatPct(sb.Taxa_Aprovacao_F)}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-rose-700 font-semibold">{formatPct(sb.Taxa_Reprovacao)}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-rose-600 border-r border-neutral-100">{formatPct(sb.Taxa_Reprovacao_F)}</td>
+                          <td className="px-2 py-2.5 text-right font-mono tabular-nums text-amber-700">{formatPct(sb.Taxa_Abandono)}</td>
+                          <td className="px-2 pr-4 py-2.5 text-right font-mono tabular-nums text-amber-600">{formatPct(sb.Taxa_Abandono_F)}</td>
                         </tr>
                       ))}
                     </tbody>

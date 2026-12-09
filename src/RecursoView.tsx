@@ -570,16 +570,12 @@ export function RecursoView({
   }, [effectiveSchoolId]);
 
   useEffect(() => {
-    if (preferredLevel) {
-      const norm = normalizeLevelLabel(preferredLevel);
-      if (configLevels.includes(norm)) {
-        setConfigSelectedLevel(norm);
-        setLevelFilter(norm);
-        setClassFilter('Todas');
-        return;
-      }
-    }
-  }, [preferredLevel, configLevels]);
+    if (!preferredLevel) return;
+    const norm = normalizeLevelLabel(preferredLevel);
+    setConfigSelectedLevel(norm);
+    setLevelFilter(norm);
+    setClassFilter('Todas');
+  }, [preferredLevel]);
 
   useEffect(() => {
     if (configLevels.length > 0 && !configLevels.includes(configSelectedLevel)) {
@@ -603,7 +599,7 @@ export function RecursoView({
         if (!nonSet.has(s) && !recSet.has(s)) mergedRec.push(s);
       });
       return {
-        level,
+        level: normLevel,
         recursoSubjects: mergedRec,
         nonRecursoSubjects: Array.from(nonSet),
         nonEligibleBehavior: stored.nonEligibleBehavior === 'direct_fail' ? 'direct_fail' : 'ignore',
@@ -1085,15 +1081,16 @@ export function RecursoView({
 
     // Seed with all visible classes so empty classes still show up cleanly
     visibleClasses.forEach((cls) => {
-      const key = groupBy === 'classe' ? cls.level : cls.id;
+      const normLvl = normalizeLevelLabel(cls.level);
+      const key = groupBy === 'classe' ? normLvl : cls.id;
       const existing = map.get(key);
       if (existing) {
         existing.turmaIds.add(cls.id);
       } else {
         map.set(key, {
-          label: groupBy === 'classe' ? cls.level : cls.name,
-          meta: groupBy === 'classe' ? '' : `${cls.level} · ${cls.shift}`,
-          level: cls.level,
+          label: groupBy === 'classe' ? normLvl : cls.name,
+          meta: groupBy === 'classe' ? '' : `${normLvl} · ${cls.shift}`,
+          level: normLvl,
           classId: groupBy === 'turma' ? cls.id : undefined,
           turmaIds: new Set([cls.id]),
           matriculados: 0,
@@ -1111,7 +1108,7 @@ export function RecursoView({
     });
 
     evaluatedRows.forEach((r) => {
-      const key = groupBy === 'classe' ? r.classItem.level : r.classItem.id;
+      const key = groupBy === 'classe' ? normalizeLevelLabel(r.classItem.level) : r.classItem.id;
       const acc = map.get(key);
       if (!acc) return;
       acc.matriculados++;
