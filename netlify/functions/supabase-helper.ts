@@ -434,8 +434,7 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
         };
         const { error } = await supabase.from('turmas').upsert(payload);
         if (error) {
-          await ensureSchoolExists('s1');
-          payload.school_id = 's1';
+          await ensureSchoolExists(targetSchoolId);
           const { error: err2 } = await supabase.from('turmas').upsert(payload);
           if (err2) throw err2;
         }

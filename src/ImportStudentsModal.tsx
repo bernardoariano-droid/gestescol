@@ -4,10 +4,20 @@ import * as XLSX from 'xlsx';
 import { Student, Class, SystemUser } from './types';
 import { motion } from 'motion/react';
 
+interface CapacityViolation {
+  classId: string;
+  className: string;
+  capacity: number;
+  existingCount: number;
+  incomingCount: number;
+  availableSlots: number;
+  totalAfterImport: number;
+}
+
 interface ImportStudentsModalProps {
   classes: Class[];
   existingStudents: Student[];
-  onImport: (students: Omit<Student, 'id' | 'enrollmentDate'>[]) => void;
+  onImport: (students: Omit<Student, 'id' | 'enrollmentDate'>[]) => boolean | void;
   onClose: () => void;
   currentUser: SystemUser;
 }
@@ -16,6 +26,7 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
   const [file, setFile] = useState<File | null>(null);
   const [previewData, setPreviewData] = useState<any[]>([]);
   const [errors, setErrors] = useState<string[]>([]);
+  const [capacityViolations, setCapacityViolations] = useState<CapacityViolation[]>([]);
   const [isImporting, setIsImporting] = useState(false);
   const [importReport, setImportReport] = useState<{ successCount: number; rejectedCount: number; rejectedRows: any[] } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -43,6 +54,7 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
     if (!selectedFile) return;
     setFile(selectedFile);
     setErrors([]);
+    setCapacityViolations([]);
     setPreviewData([]);
     setImportReport(null);
 
@@ -71,8 +83,16 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
     if (data.length === 0) {
       newErrors.push('O ficheiro está vazio.');
       setErrors(newErrors);
+      setCapacityViolations([]);
       return;
     }
+
+    const normalize = (n: string) =>
+      n.toString().toLowerCase()
+        .replace(/classe/g, '')
+        .replace(/[ªº]/g, '')
+        .replace(/[\s\-–—_/]+/g, '')
+        .trim();
 
     data.forEach((row, index) => {
       const rowNum = index + 2; // +1 for 0-index, +1 for header
@@ -91,22 +111,15 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
       
       let classId = '';
       if (turma) {
-        const normalize = (n: string) => 
-          n.toString().toLowerCase()
-            .replace(/\s+/g, '')
-            .replace(/classe/g, '')
-            .replace(/[ªº]/g, '')
-            .trim();
-        
-        const normT = normalize(turma.toString());
-        const foundClass = classes.find(c => {
-          const normC = normalize(c.name);
-          return normC === normT || normC.includes(normT) || normT.includes(normC);
-        });
+        const rawTurma = turma.toString().trim();
+        const normT = normalize(rawTurma);
+        const foundClass =
+          classes.find(c => c.name.trim().toLowerCase() === rawTurma.toLowerCase()) ||
+          classes.find(c => normalize(c.name) === normT);
 
         if (!foundClass) {
           // Instead of returning an error, we mark it to be created dynamically!
-          classId = 'new_' + turma.toString().trim();
+          classId = 'new_' + rawTurma;
         } else {
           classId = foundClass.id;
         }
@@ -141,12 +154,42 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
       }
     });
 
+    // Validate maximum capacity defined on each target class
+    const incomingCountsByClass = new Map<string, number>();
+    validData.forEach((row) => {
+      if (row.classId && !row.classId.startsWith('new_')) {
+        incomingCountsByClass.set(row.classId, (incomingCountsByClass.get(row.classId) || 0) + 1);
+      }
+    });
+
+    const violations: CapacityViolation[] = [];
+    incomingCountsByClass.forEach((incomingCount, targetClassId) => {
+      const cls = classes.find((c) => c.id === targetClassId);
+      if (!cls || typeof cls.capacity !== 'number' || cls.capacity <= 0) return;
+      const existingCount = existingStudents.filter((s) => s.classId === cls.id).length;
+      const totalAfterImport = existingCount + incomingCount;
+      if (totalAfterImport > cls.capacity) {
+        violations.push({
+          classId: cls.id,
+          className: cls.name,
+          capacity: cls.capacity,
+          existingCount,
+          incomingCount,
+          availableSlots: Math.max(0, cls.capacity - existingCount),
+          totalAfterImport
+        });
+      }
+    });
+
+    setCapacityViolations(violations);
     setPreviewData(validData);
     setErrors(newErrors);
   };
 
+  const violatedClassIds = new Set(capacityViolations.map(v => v.classId));
+
   const confirmImport = () => {
-    if (previewData.length === 0) return;
+    if (previewData.length === 0 || capacityViolations.length > 0) return;
     setIsImporting(true);
 
     const studentsToImport: Omit<Student, 'id' | 'enrollmentDate'>[] = previewData.map(d => ({
@@ -161,17 +204,17 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
       enrollmentStatus: 'Confirmado' as const
     }));
 
-    // In a real app, you would save this log to a database. 
-    // Here we will just perform the import callback.
     setTimeout(() => {
-      onImport(studentsToImport);
-      setImportReport({
-        successCount: studentsToImport.length,
-        rejectedCount: errors.length,
-        rejectedRows: []
-      });
+      const result = onImport(studentsToImport);
+      if (result !== false) {
+        setImportReport({
+          successCount: studentsToImport.length,
+          rejectedCount: errors.length,
+          rejectedRows: []
+        });
+      }
       setIsImporting(false);
-    }, 1000);
+    }, 600);
   };
 
   if (importReport) {
@@ -255,6 +298,29 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
             </div>
           </div>
 
+          {capacityViolations.length > 0 && (
+            <div className="p-4 bg-rose-50 border border-rose-200 text-rose-900 rounded-xl space-y-2">
+              <div className="flex items-center gap-2 font-black text-rose-700">
+                <AlertTriangle size={20} className="shrink-0" />
+                <span>Matrícula em Massa Rejeitada — Lotação Máxima da Turma Excedida</span>
+              </div>
+              <p className="text-sm text-rose-800">
+                O número de alunos na planilha ultrapassa a lotação máxima definida ao criar a(s) turma(s) abaixo. Corrija a planilha ou aumente a lotação da turma antes de importar:
+              </p>
+              <ul className="list-disc pl-5 text-sm space-y-1">
+                {capacityViolations.map((v) => (
+                  <li key={v.classId}>
+                    <strong>{v.className}</strong>: <span className="tabular-nums">{v.existingCount}</span> já matriculado(s) +{' '}
+                    <span className="tabular-nums">{v.incomingCount}</span> na planilha ={' '}
+                    <strong className="tabular-nums">{v.totalAfterImport}</strong> alunos{' '}
+                    (lotação máxima: <strong className="tabular-nums">{v.capacity}</strong>; vagas disponíveis:{' '}
+                    <strong className="tabular-nums">{v.availableSlots}</strong>).
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {errors.length > 0 && (
             <div className="p-4 bg-amber-50 text-amber-800 rounded-xl space-y-2">
               <div className="flex items-center gap-2 font-bold mb-2">
@@ -266,7 +332,7 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
                   <li key={idx}>{error}</li>
                 ))}
               </ul>
-              {previewData.length > 0 && (
+              {previewData.length > 0 && capacityViolations.length === 0 && (
                 <p className="text-sm font-bold mt-4">Pode prosseguir com a importação dos restantes {previewData.length} registos válidos ou corrigir o ficheiro e enviar novamente.</p>
               )}
             </div>
@@ -275,8 +341,8 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
           {previewData.length > 0 && (
             <div className="space-y-3">
               <h4 className="font-bold flex items-center gap-2">
-                <CheckCircle2 size={20} className="text-emerald-500" />
-                Pré-visualização ({previewData.length} alunos prontos para importação)
+                <CheckCircle2 size={20} className={capacityViolations.length > 0 ? "text-rose-500" : "text-emerald-500"} />
+                Pré-visualização ({previewData.length} alunos {capacityViolations.length > 0 ? 'na planilha — importação bloqueada por excesso de lotação' : 'prontos para importação'})
               </h4>
               <div className="overflow-x-auto border border-neutral-200 rounded-xl">
                 <table className="w-full text-sm text-left">
@@ -289,22 +355,29 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100">
-                    {previewData.slice(0, 10).map((row, idx) => (
-                      <tr key={idx} className="bg-white hover:bg-neutral-50">
-                        <td className="px-4 py-3 font-bold text-neutral-800">{row.name}</td>
-                        <td className="px-4 py-3 font-mono text-xs text-neutral-500">{row.bi || '---'}</td>
-                        <td className="px-4 py-3">
-                          {row.classId.startsWith('new_') ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-blue-50 text-blue-700 border border-blue-100">
-                              🆕 {row.turmaName} (Auto-Criar)
-                            </span>
-                          ) : (
-                            <span className="text-neutral-700 font-medium">{row.turmaName}</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-neutral-600 font-bold">{row.gender}</td>
-                      </tr>
-                    ))}
+                    {previewData.slice(0, 10).map((row, idx) => {
+                      const isOverCapacity = violatedClassIds.has(row.classId);
+                      return (
+                        <tr key={idx} className={isOverCapacity ? "bg-rose-50/60" : "bg-white hover:bg-neutral-50"}>
+                          <td className="px-4 py-3 font-bold text-neutral-800">{row.name}</td>
+                          <td className="px-4 py-3 font-mono text-xs text-neutral-500">{row.bi || '---'}</td>
+                          <td className="px-4 py-3">
+                            {row.classId.startsWith('new_') ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-black bg-blue-50 text-blue-700 border border-blue-100">
+                                🆕 {row.turmaName} (Auto-Criar)
+                              </span>
+                            ) : isOverCapacity ? (
+                              <span className="inline-flex items-center gap-1.5 text-rose-700 font-bold">
+                                {row.turmaName} (Lotação excedida)
+                              </span>
+                            ) : (
+                              <span className="text-neutral-700 font-medium">{row.turmaName}</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-neutral-600 font-bold">{row.gender}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -321,10 +394,10 @@ export function ImportStudentsModal({ classes, existingStudents, onImport, onClo
           </button>
           <button 
             onClick={confirmImport}
-            disabled={previewData.length === 0 || isImporting}
+            disabled={previewData.length === 0 || capacityViolations.length > 0 || isImporting}
             className="px-6 py-2 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-2"
           >
-            {isImporting ? 'A importar...' : 'Confirmar Importação'}
+            {isImporting ? 'A importar...' : capacityViolations.length > 0 ? 'Importação Rejeitada (Lotação Excedida)' : 'Confirmar Importação'}
           </button>
         </div>
       </motion.div>

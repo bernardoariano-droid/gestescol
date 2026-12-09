@@ -3,6 +3,7 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import { 
+  supabase,
   pullFromSupabase, 
   pushItemToSupabase, 
   testConnection, 
@@ -84,6 +85,39 @@ async function startServer() {
         return;
       }
       console.log(`[BACKEND] Matrícula em massa recebida: ${students.length} alunos a serem sincronizados.`);
+
+      // Server-side capacity validation against existing class limits
+      const incomingByClass = new Map<string, number>();
+      for (const s of students) {
+        if (s?.classId && typeof s.classId === 'string' && !s.classId.startsWith('new_')) {
+          incomingByClass.set(s.classId, (incomingByClass.get(s.classId) || 0) + 1);
+        }
+      }
+      if (incomingByClass.size > 0) {
+        const classIds = Array.from(incomingByClass.keys());
+        const [{ data: turmasData }, { data: alunosData }] = await Promise.all([
+          supabase.from('turmas').select('id, name, capacity').in('id', classIds),
+          supabase.from('alunos').select('id, class_id').in('class_id', classIds)
+        ]);
+        if (Array.isArray(turmasData)) {
+          const incomingIds = new Set(students.map((s: any) => s?.id).filter(Boolean));
+          for (const cls of turmasData) {
+            const cap = Number(cls.capacity);
+            if (!cap || cap <= 0) continue;
+            const existingCount = Array.isArray(alunosData)
+              ? alunosData.filter((a: any) => a.class_id === cls.id && !incomingIds.has(a.id)).length
+              : 0;
+            const incomingCount = incomingByClass.get(cls.id) || 0;
+            if (existingCount + incomingCount > cap) {
+              res.status(400).json({
+                error: `Matrícula em massa rejeitada: a turma "${cls.name}" excede a lotação máxima de ${cap} alunos (${existingCount} matriculados + ${incomingCount} novos = ${existingCount + incomingCount}).`
+              });
+              return;
+            }
+          }
+        }
+      }
+
       await pushItemToSupabase({ type: 'IMPORTAR_ALUNOS', data: students });
       res.json({ success: true, count: students.length, message: `${students.length} alunos importados com sucesso no backend.` });
     } catch (error: any) {

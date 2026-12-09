@@ -941,9 +941,7 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
       };
       const { error } = await supabase.from('turmas').upsert(payload);
       if (error) {
-        // Retry after ensuring school 's1' exists
-        await ensureSchoolExists('s1');
-        payload.school_id = 's1';
+        await ensureSchoolExists(targetSchoolId);
         const { error: err2 } = await supabase.from('turmas').upsert(payload);
         if (err2) throw err2;
       }
@@ -1498,7 +1496,14 @@ export async function sendBulkStudentsToBackend(students: any[]): Promise<boolea
       console.log(`[Frontend] Importação de ${students.length} alunos enviada e confirmada pelo backend.`);
       return true;
     }
-  } catch (err) {
+    if (res.status === 400) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error || 'Matrícula em massa rejeitada pelo servidor.');
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('rejeitada')) {
+      throw err;
+    }
     console.warn('[Frontend] Backend indisponível para importação em massa. Recorrendo à sincronização direta:', err);
   }
   // Fallback seguro

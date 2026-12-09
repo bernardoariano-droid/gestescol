@@ -3306,6 +3306,32 @@ export default function App() {
                   setEditingStudent={setEditingStudent}
                   currentUser={currentUser || undefined}
                   onImportStudents={(importedStudents) => {
+                    const incomingByClass = new Map<string, number>();
+                    importedStudents.forEach(s => {
+                      if (s.classId && !s.classId.startsWith('new_')) {
+                        incomingByClass.set(s.classId, (incomingByClass.get(s.classId) || 0) + 1);
+                      }
+                    });
+
+                    for (const [cid, incomingCount] of incomingByClass.entries()) {
+                      const cls = classes.find(c => c.id === cid);
+                      if (cls && typeof cls.capacity === 'number' && cls.capacity > 0) {
+                        const existingCount = students.filter(st => st.classId === cls.id).length;
+                        if (existingCount + incomingCount > cls.capacity) {
+                          showToast(
+                            `Matrícula em massa rejeitada: a turma "${cls.name}" tem lotação máxima de ${cls.capacity} alunos (${existingCount} já matriculados + ${incomingCount} a importar = ${existingCount + incomingCount}).`,
+                            'error'
+                          );
+                          return false;
+                        }
+                      }
+                    }
+
+                    const resolvedActiveSchoolId = currentSchoolId && currentSchoolId !== 'all' ? currentSchoolId : undefined;
+                    const targetSchoolId = currentUser?.role !== 'Super-Administrador'
+                      ? (currentUser?.schoolId || resolvedActiveSchoolId || schools[0]?.id || 's1')
+                      : (resolvedActiveSchoolId || schools[0]?.id || 's1');
+
                     const createdClassesMap: { [key: string]: string } = {};
                     const newClassesToAdd: Class[] = [];
 
@@ -3330,7 +3356,7 @@ export default function App() {
                             room: 'N/A',
                             capacity: 40,
                             subjects: getSubjectsByLevel(guessedLevel) || [],
-                            schoolId: currentSchoolId || 's1'
+                            schoolId: targetSchoolId
                           };
                           newClassesToAdd.push(newClassObj);
                         }
@@ -3356,7 +3382,7 @@ export default function App() {
                         classId: resolvedClassId,
                         id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
                         enrollmentDate: new Date().toISOString(),
-                        schoolId: currentSchoolId || ''
+                        schoolId: targetSchoolId
                       };
                     });
 
@@ -3370,6 +3396,7 @@ export default function App() {
                       console.warn('Erro ao enviar importação em massa ao backend:', err);
                     });
                     queueSyncAction('IMPORTAR_ALUNOS', `Importação de ${newStudents.length} alunos`, newStudents);
+                    return true;
                   }}
                 />
               )}
@@ -3443,7 +3470,10 @@ export default function App() {
                 <ClassesView 
                   classes={filteredClasses} 
                   onAddClass={(currentUser?.role === 'Super-Administrador' || currentUser?.role === 'Administrador' || currentUser?.role === 'Secretário' || !currentUser?.role) ? (c) => {
-                    const targetSchoolId = c.schoolId || currentSchoolId || currentUser?.schoolId || schools[0]?.id || 's1';
+                    const resolvedActiveSchoolId = currentSchoolId && currentSchoolId !== 'all' ? currentSchoolId : undefined;
+                    const targetSchoolId = currentUser?.role !== 'Super-Administrador'
+                      ? (currentUser?.schoolId || resolvedActiveSchoolId || c.schoolId || schools[0]?.id || 's1')
+                      : (c.schoolId || resolvedActiveSchoolId || schools[0]?.id || 's1');
                     const generatedId = c.id && c.id.trim() !== '' ? c.id : `c_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
                     const newClass: Class = {
                       ...c,
@@ -3455,7 +3485,10 @@ export default function App() {
                     queueSyncAction('CRIAR_TURMA', `Criação da turma "${newClass.name}"`, newClass);
                   } : undefined}
                   onUpdateClass={(currentUser?.role === 'Super-Administrador' || currentUser?.role === 'Administrador' || currentUser?.role === 'Secretário' || !currentUser?.role) ? (c) => {
-                    const targetSchoolId = c.schoolId || currentSchoolId || currentUser?.schoolId || schools[0]?.id || 's1';
+                    const resolvedActiveSchoolId = currentSchoolId && currentSchoolId !== 'all' ? currentSchoolId : undefined;
+                    const targetSchoolId = currentUser?.role !== 'Super-Administrador'
+                      ? (currentUser?.schoolId || resolvedActiveSchoolId || c.schoolId || schools[0]?.id || 's1')
+                      : (c.schoolId || resolvedActiveSchoolId || schools[0]?.id || 's1');
                     const updatedClass: Class = { ...c, schoolId: targetSchoolId };
                     setClasses(prev => prev.map(item => item.id === c.id ? updatedClass : item));
                     showToast('Dados da turma actualizados e sincronizados!', 'success');
@@ -6825,7 +6858,7 @@ function StudentsView({
   editingStudent: Student | null,
   setEditingStudent: (s: Student | null) => void,
   currentUser?: SystemUser,
-  onImportStudents?: (students: Omit<Student, 'id' | 'enrollmentDate'>[]) => void
+  onImportStudents?: (students: Omit<Student, 'id' | 'enrollmentDate'>[]) => boolean | void
 } ) {
   const [selectedStudentForGrades, setSelectedStudentForGrades] = useState<Student | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -7438,8 +7471,9 @@ function StudentsView({
           existingStudents={students}
           onImport={(importedStudents) => {
             if (onImportStudents) {
-              onImportStudents(importedStudents);
+              return onImportStudents(importedStudents);
             }
+            return true;
           }}
           onClose={() => setIsImportModalOpen(false)}
           currentUser={currentUser}
@@ -10897,7 +10931,7 @@ function ClassesView({
     const formData = new FormData(e.currentTarget);
     const parsedSubjects = subjectsText.split('\n').map(s => s.trim()).filter(s => s);
     const generatedId = editingClass?.id || `c_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
-    const targetSchoolId = editingClass?.schoolId || (schoolSettings as any)?.id || 's1';
+    const targetSchoolId = editingClass?.schoolId || currentUser?.schoolId || (schoolSettings as any)?.id || '';
     const classData: Class = {
       id: generatedId,
       name: formData.get('name') as string,
@@ -10914,6 +10948,9 @@ function ClassesView({
       onUpdateClass?.(classData);
     } else {
       onAddClass?.(classData);
+      if (levelFilter !== 'Todos' && levelFilter !== classData.level) {
+        setLevelFilter('Todos');
+      }
     }
     setIsAdding(false);
     setEditingClass(null);
