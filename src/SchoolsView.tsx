@@ -16,7 +16,8 @@ import {
   UserRound,
   ShieldAlert,
   Layers,
-  GraduationCap
+  GraduationCap,
+  ChevronDown
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { School, SystemUser, Class, AngolanEducationSubsystem } from './types';
@@ -44,14 +45,19 @@ export function SchoolsView({
   currentUser
 }: SchoolsViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
   const [isAdding, setIsAdding] = useState(false);
   const [editingSchool, setEditingSchool] = useState<School | null>(null);
 
-  const filteredSchools = schools.filter(s => 
-    s.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    (s.email && s.email.toLowerCase().includes(searchTerm.toLowerCase())) ||
-    (s.nif && s.nif.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const filteredSchools = schools.filter(s => {
+    const matchesSearch =
+      s.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+      (s.email && s.email.toLowerCase().includes(searchTerm.toLowerCase())) ||
+      (s.nif && s.nif.toLowerCase().includes(searchTerm.toLowerCase()));
+    const schoolSubs = (s.subsystems && s.subsystems.length > 0) ? s.subsystems : ['Ensino Geral'];
+    const matchesSubsystem = subsystemFilter === 'Todos' || schoolSubs.includes(subsystemFilter as AngolanEducationSubsystem);
+    return matchesSearch && matchesSubsystem;
+  });
 
   const getSchoolAdmin = (schoolId: string) => {
     return users.find(u => u.schoolId === schoolId && u.role === 'Administrador');
@@ -70,16 +76,32 @@ export function SchoolsView({
   return (
     <div className="space-y-8">
       {/* Top action bar */}
-      <div className="bg-white p-6 rounded-[32px] border border-neutral-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400" size={20} />
-          <input 
-            type="text" 
-            placeholder="Pesquisar instituição / escola..." 
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-12 pr-4 py-3.5 bg-neutral-50 border border-neutral-100 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all"
-          />
+      <div className="bg-white p-6 rounded-[32px] border border-neutral-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400" size={20} />
+            <input 
+              type="text" 
+              placeholder="Pesquisar instituição / escola..." 
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-12 pr-4 py-3.5 bg-neutral-50 border border-neutral-100 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all"
+            />
+          </div>
+          <div className="relative sm:min-w-[270px]">
+            <select
+              value={subsystemFilter}
+              onChange={(e) => setSubsystemFilter(e.target.value)}
+              aria-label="Filtrar escolas por subsistema de ensino"
+              className="appearance-none w-full pl-4 pr-10 py-3.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-800 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all cursor-pointer"
+            >
+              <option value="Todos">Todos os Subsistemas</option>
+              {ANGOLA_EDUCATION_SUBSYSTEMS.map((sub) => (
+                <option key={sub.id} value={sub.id}>{sub.shortName}</option>
+              ))}
+            </select>
+            <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+          </div>
         </div>
         {isSuperAdmin && (
           <button 
@@ -280,17 +302,26 @@ function AddSchoolModal({ onClose, onSave, showToast }: AddSchoolModalProps) {
 
   const [step, setStep] = useState<1 | 2>(1);
 
-  const toggleSubsystem = (id: AngolanEducationSubsystem) => {
-    const current = schoolData.subsystems || ['Ensino Geral'];
-    if (current.includes(id)) {
-      if (current.length === 1) {
-        showToast('Selecione pelo menos um Subsistema de Ensino.', 'warning');
-        return;
-      }
-      setSchoolData({ ...schoolData, subsystems: current.filter(s => s !== id) });
-    } else {
-      setSchoolData({ ...schoolData, subsystems: [...current, id] });
+  const selectedSubsystems = (schoolData.subsystems && schoolData.subsystems.length > 0)
+    ? schoolData.subsystems
+    : (['Ensino Geral'] as AngolanEducationSubsystem[]);
+
+  const handlePrimarySubsystemChange = (newPrimary: AngolanEducationSubsystem) => {
+    const extras = selectedSubsystems.slice(1).filter(s => s !== newPrimary);
+    setSchoolData({ ...schoolData, subsystems: [newPrimary, ...extras] });
+  };
+
+  const handleAddExtraSubsystem = (extra: AngolanEducationSubsystem | '') => {
+    if (!extra || selectedSubsystems.includes(extra)) return;
+    setSchoolData({ ...schoolData, subsystems: [...selectedSubsystems, extra] });
+  };
+
+  const handleRemoveSubsystem = (id: AngolanEducationSubsystem) => {
+    if (selectedSubsystems.length <= 1) {
+      showToast('Selecione pelo menos um Subsistema de Ensino.', 'warning');
+      return;
     }
+    setSchoolData({ ...schoolData, subsystems: selectedSubsystems.filter(s => s !== id) });
   };
 
   const handleNext = () => {
@@ -535,34 +566,70 @@ function AddSchoolModal({ onClose, onSave, showToast }: AddSchoolModalProps) {
                 </p>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-3">
                 <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">
                   Subsistemas de Ensino (Angola — Lei de Bases) *
                 </label>
-                <div className="grid grid-cols-1 gap-2">
-                  {ANGOLA_EDUCATION_SUBSYSTEMS.map((sub) => {
-                    const selected = (schoolData.subsystems || []).includes(sub.id);
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        onClick={() => toggleSubsystem(sub.id)}
-                        className={`text-left p-3 rounded-2xl border transition-all flex items-start gap-3 ${
-                          selected
-                            ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
-                            : 'bg-neutral-50 border-neutral-100 text-neutral-600 hover:border-neutral-300'
-                        }`}
+
+                <div className="grid grid-cols-1 gap-3">
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-bold text-neutral-500 ml-1">Subsistema Principal</span>
+                    <div className="relative">
+                      <select
+                        value={selectedSubsystems[0]}
+                        onChange={(e) => handlePrimarySubsystemChange(e.target.value as AngolanEducationSubsystem)}
+                        className="appearance-none w-full pl-4 pr-10 py-3 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-900 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 cursor-pointer"
                       >
-                        <div className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${
-                          selected ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-neutral-300'
-                        }`}>
-                          {selected && <Check size={13} />}
+                        {ANGOLA_EDUCATION_SUBSYSTEMS.map((sub) => (
+                          <option key={sub.id} value={sub.id}>{sub.name}</option>
+                        ))}
+                      </select>
+                      <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                    </div>
+                  </div>
+
+                  {ANGOLA_EDUCATION_SUBSYSTEMS.some(sub => !selectedSubsystems.includes(sub.id)) && (
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-bold text-neutral-500 ml-1">Adicionar Outro Subsistema (se aplicável)</span>
+                      <div className="relative">
+                        <select
+                          value=""
+                          onChange={(e) => handleAddExtraSubsystem(e.target.value as AngolanEducationSubsystem)}
+                          className="appearance-none w-full pl-4 pr-10 py-3 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-600 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 cursor-pointer"
+                        >
+                          <option value="">Selecionar subsistema adicional...</option>
+                          {ANGOLA_EDUCATION_SUBSYSTEMS.filter(sub => !selectedSubsystems.includes(sub.id)).map((sub) => (
+                            <option key={sub.id} value={sub.id}>{sub.name}</option>
+                          ))}
+                        </select>
+                        <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5 pt-1">
+                  {selectedSubsystems.map((subId, idx) => {
+                    const meta = ANGOLA_EDUCATION_SUBSYSTEMS.find(s => s.id === subId);
+                    return (
+                      <div key={subId} className="flex items-center justify-between px-3.5 py-2 bg-emerald-50/70 border border-emerald-200 rounded-xl">
+                        <div className="min-w-0 pr-2">
+                          <span className="text-xs font-black text-emerald-950 block truncate">
+                            {idx === 0 ? 'Principal: ' : ''}{meta?.name || subId}
+                          </span>
+                          {meta && <span className="text-[10px] text-emerald-800/80 block truncate">{meta.description}</span>}
                         </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-black leading-tight">{sub.name}</div>
-                          <div className="text-[11px] opacity-75 mt-0.5">{sub.description}</div>
-                        </div>
-                      </button>
+                        {selectedSubsystems.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSubsystem(subId)}
+                            className="p-1 text-emerald-700 hover:text-rose-600 hover:bg-white rounded-lg transition-colors shrink-0"
+                            title="Remover subsistema"
+                          >
+                            <X size={14} />
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -675,14 +742,23 @@ function EditSchoolModal({ school, onClose, onSave }: EditSchoolModalProps) {
     subsystems: (school.subsystems && school.subsystems.length > 0) ? school.subsystems : ['Ensino Geral']
   });
 
-  const toggleSubsystem = (id: AngolanEducationSubsystem) => {
-    const current = formData.subsystems || ['Ensino Geral'];
-    if (current.includes(id)) {
-      if (current.length === 1) return;
-      setFormData({ ...formData, subsystems: current.filter(s => s !== id) });
-    } else {
-      setFormData({ ...formData, subsystems: [...current, id] });
-    }
+  const editSubsystems = (formData.subsystems && formData.subsystems.length > 0)
+    ? formData.subsystems
+    : (['Ensino Geral'] as AngolanEducationSubsystem[]);
+
+  const handleEditPrimarySubsystemChange = (newPrimary: AngolanEducationSubsystem) => {
+    const extras = editSubsystems.slice(1).filter(s => s !== newPrimary);
+    setFormData({ ...formData, subsystems: [newPrimary, ...extras] });
+  };
+
+  const handleEditAddExtraSubsystem = (extra: AngolanEducationSubsystem | '') => {
+    if (!extra || editSubsystems.includes(extra)) return;
+    setFormData({ ...formData, subsystems: [...editSubsystems, extra] });
+  };
+
+  const handleEditRemoveSubsystem = (id: AngolanEducationSubsystem) => {
+    if (editSubsystems.length <= 1) return;
+    setFormData({ ...formData, subsystems: editSubsystems.filter(s => s !== id) });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -831,34 +907,70 @@ function EditSchoolModal({ school, onClose, onSave }: EditSchoolModalProps) {
               />
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-3">
               <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">
                 Subsistemas de Ensino (Angola)
               </label>
-              <div className="grid grid-cols-1 gap-2">
-                {ANGOLA_EDUCATION_SUBSYSTEMS.map((sub) => {
-                  const selected = (formData.subsystems || []).includes(sub.id);
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() => toggleSubsystem(sub.id)}
-                      className={`text-left p-2.5 rounded-2xl border transition-all flex items-start gap-2.5 ${
-                        selected
-                          ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
-                          : 'bg-neutral-50 border-neutral-100 text-neutral-600 hover:border-neutral-300'
-                      }`}
+
+              <div className="grid grid-cols-1 gap-3">
+                <div className="space-y-1">
+                  <span className="text-[10px] font-bold text-neutral-500 ml-1">Subsistema Principal</span>
+                  <div className="relative">
+                    <select
+                      value={editSubsystems[0]}
+                      onChange={(e) => handleEditPrimarySubsystemChange(e.target.value as AngolanEducationSubsystem)}
+                      className="appearance-none w-full pl-4 pr-10 py-3 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-900 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 cursor-pointer"
                     >
-                      <div className={`w-4 h-4 rounded flex items-center justify-center shrink-0 mt-0.5 border ${
-                        selected ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-neutral-300'
-                      }`}>
-                        {selected && <Check size={11} />}
+                      {ANGOLA_EDUCATION_SUBSYSTEMS.map((sub) => (
+                        <option key={sub.id} value={sub.id}>{sub.name}</option>
+                      ))}
+                    </select>
+                    <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                  </div>
+                </div>
+
+                {ANGOLA_EDUCATION_SUBSYSTEMS.some(sub => !editSubsystems.includes(sub.id)) && (
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-bold text-neutral-500 ml-1">Adicionar Outro Subsistema (se aplicável)</span>
+                    <div className="relative">
+                      <select
+                        value=""
+                        onChange={(e) => handleEditAddExtraSubsystem(e.target.value as AngolanEducationSubsystem)}
+                        className="appearance-none w-full pl-4 pr-10 py-3 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-600 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 cursor-pointer"
+                      >
+                        <option value="">Selecionar subsistema adicional...</option>
+                        {ANGOLA_EDUCATION_SUBSYSTEMS.filter(sub => !editSubsystems.includes(sub.id)).map((sub) => (
+                          <option key={sub.id} value={sub.id}>{sub.name}</option>
+                        ))}
+                      </select>
+                      <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5 pt-1">
+                {editSubsystems.map((subId, idx) => {
+                  const meta = ANGOLA_EDUCATION_SUBSYSTEMS.find(s => s.id === subId);
+                  return (
+                    <div key={subId} className="flex items-center justify-between px-3.5 py-2 bg-emerald-50/70 border border-emerald-200 rounded-xl">
+                      <div className="min-w-0 pr-2">
+                        <span className="text-xs font-black text-emerald-950 block truncate">
+                          {idx === 0 ? 'Principal: ' : ''}{meta?.name || subId}
+                        </span>
+                        {meta && <span className="text-[10px] text-emerald-800/80 block truncate">{meta.description}</span>}
                       </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-black leading-tight">{sub.name}</div>
-                        <div className="text-[10px] opacity-75 mt-0.5">{sub.description}</div>
-                      </div>
-                    </button>
+                      {editSubsystems.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleEditRemoveSubsystem(subId)}
+                          className="p-1 text-emerald-700 hover:text-rose-600 hover:bg-white rounded-lg transition-colors shrink-0"
+                          title="Remover subsistema"
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

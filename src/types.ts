@@ -55,6 +55,7 @@ export type Class = {
   name: string; // e.g., 10ª Classe - A
   level: string; // e.g., 10ª Classe
   course?: string;
+  subsystem?: AngolanEducationSubsystem;
   shift: 'Manhã' | 'Tarde' | 'Noite';
   room: string;
   capacity: number;

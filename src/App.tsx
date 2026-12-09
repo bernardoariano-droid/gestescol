@@ -105,7 +105,7 @@ import autoTable from 'jspdf-autotable';
 import { Student, Class, Teacher, Payment, Grade, CertificateTemplate, TeacherAssignment, SystemUser, Expense, School, Announcement, AuditLog, AbsenceRecord, AngolanEducationSubsystem } from './types';
 import { authService } from './auth';
 import { pushItemToSupabase, pushItemToSupabaseWithRetry, validateAndCleanSyncQueue, pullFromSupabase, SUPABASE_SQL_SCHEMA, testConnection, clearAllSupabaseData, performFullBackup, SUPABASE_URL, supabase, sendStudentEnrollmentToBackend, sendBulkStudentsToBackend, sendGradesToBackend, fetchAbsencesFromSupabase, upsertAbsenceToSupabase, deleteAbsenceFromSupabase } from './supabase';
-import { INITIAL_STUDENTS, INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_PAYMENTS, MONTHS, INITIAL_USERS, INITIAL_EXPENSES, INITIAL_SCHOOLS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK, getLevelsForSubsystems, getCoursesForSubsystems } from './constants';
+import { INITIAL_STUDENTS, INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_PAYMENTS, MONTHS, INITIAL_USERS, INITIAL_EXPENSES, INITIAL_SCHOOLS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK, ANGOLA_EDUCATION_SUBSYSTEMS, getLevelsForSubsystems, getCoursesForSubsystems, inferClassSubsystem } from './constants';
 
 // Utility for tailwind classes
 function cn(...inputs: ClassValue[]) {
@@ -3326,6 +3326,7 @@ export default function App() {
                   editingStudent={editingStudent}
                   setEditingStudent={setEditingStudent}
                   currentUser={currentUser || undefined}
+                  schoolSubsystems={currentSchool?.subsystems}
                   onImportStudents={(importedStudents) => {
                     const incomingByClass = new Map<string, number>();
                     importedStudents.forEach(s => {
@@ -3447,6 +3448,7 @@ export default function App() {
                     queueSyncAction('ACTUALIZAR_PROFESSORES', `Lista de professores actualizada`, newTeachers);
                   }}
                   schoolSettings={schoolSettings}
+                  schoolSubsystems={currentSchool?.subsystems}
                   showToast={showToast}
                 />
               )}
@@ -3731,6 +3733,7 @@ export default function App() {
                   grades={filteredGrades}
                   getGrade={getGrade}
                   schoolSettings={schoolSettings}
+                  schoolSubsystems={currentSchool?.subsystems}
                   currentUser={currentUser}
                   showToast={showToast}
                 />
@@ -3743,6 +3746,7 @@ export default function App() {
                   onSaveAbsence={handleSaveAbsence}
                   onDeleteAbsence={handleDeleteAbsence}
                   schoolSettings={schoolSettings}
+                  schoolSubsystems={currentSchool?.subsystems}
                   currentUser={currentUser}
                   showToast={showToast}
                 />
@@ -6886,6 +6890,7 @@ function StudentsView({
   editingStudent,
   setEditingStudent,
   currentUser,
+  schoolSubsystems,
   onImportStudents
 }: { 
   students: Student[], 
@@ -6901,10 +6906,12 @@ function StudentsView({
   editingStudent: Student | null,
   setEditingStudent: (s: Student | null) => void,
   currentUser?: SystemUser,
+  schoolSubsystems?: AngolanEducationSubsystem[],
   onImportStudents?: (students: Omit<Student, 'id' | 'enrollmentDate'>[]) => boolean | void
 } ) {
   const [selectedStudentForGrades, setSelectedStudentForGrades] = useState<Student | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [ageRange, setAgeRange] = useState<string>('all');
@@ -6915,7 +6922,18 @@ function StudentsView({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, selectedClassId, statusFilter, ageRange, zoneFilter]);
+  }, [searchTerm, subsystemFilter, selectedClassId, statusFilter, ageRange, zoneFilter]);
+
+  const availableSubsystems = useMemo(() => {
+    const set = new Set<AngolanEducationSubsystem>(schoolSubsystems || []);
+    classes.forEach(c => set.add(inferClassSubsystem(c)));
+    return ANGOLA_EDUCATION_SUBSYSTEMS.filter(m => set.size === 0 || set.has(m.id));
+  }, [schoolSubsystems, classes]);
+
+  const subsystemFilteredClasses = useMemo(() => {
+    if (subsystemFilter === 'Todos') return classes;
+    return classes.filter(c => inferClassSubsystem(c) === subsystemFilter);
+  }, [classes, subsystemFilter]);
 
   const classMap = useMemo(() => {
     const map = new Map<string, Class>();
@@ -6949,6 +6967,8 @@ function StudentsView({
   const filteredStudents = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return students.filter(s => {
+      const cls = classMap.get(s.classId);
+      const matchesSubsystem = subsystemFilter === 'Todos' || (cls ? inferClassSubsystem(cls) === subsystemFilter : false);
       const matchesSearch = !q || s.name.toLowerCase().includes(q) || s.bi.toLowerCase().includes(q);
       const matchesClass = selectedClassId === 'all' || s.classId === selectedClassId;
       const matchesStatus = statusFilter === 'all' || s.enrollmentStatus === statusFilter;
@@ -6965,9 +6985,9 @@ function StudentsView({
       }
       
       const matchesZone = zoneFilter === 'all' || s.residentialZone === zoneFilter;
-      return matchesSearch && matchesClass && matchesStatus && matchesAge && matchesZone;
+      return matchesSubsystem && matchesSearch && matchesClass && matchesStatus && matchesAge && matchesZone;
     });
-  }, [students, searchTerm, selectedClassId, statusFilter, ageRange, zoneFilter]);
+  }, [students, classMap, subsystemFilter, searchTerm, selectedClassId, statusFilter, ageRange, zoneFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / pageSize));
   const paginatedStudents = useMemo(
@@ -7053,12 +7073,31 @@ function StudentsView({
           </div>
           <div className="relative flex-1 sm:flex-none">
             <select
+              value={subsystemFilter}
+              onChange={(e) => {
+                setSubsystemFilter(e.target.value);
+                setSelectedClassId('all');
+              }}
+              aria-label="Filtrar alunos por subsistema de ensino"
+              className="appearance-none pl-4 pr-10 py-3 bg-white border border-neutral-200 rounded-2xl text-sm outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all w-full sm:min-w-[210px] font-bold text-neutral-700"
+            >
+              <option value="Todos">Todos os Subsistemas</option>
+              {availableSubsystems.map(sub => (
+                <option key={sub.id} value={sub.id}>{sub.shortName}</option>
+              ))}
+            </select>
+            <div className="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400">
+              <ChevronRight size={16} className="rotate-90" />
+            </div>
+          </div>
+          <div className="relative flex-1 sm:flex-none">
+            <select
               value={selectedClassId}
               onChange={(e) => setSelectedClassId(e.target.value)}
               className="appearance-none pl-4 pr-10 py-3 bg-white border border-neutral-200 rounded-2xl text-sm outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all w-full sm:min-w-[220px] font-bold text-neutral-700"
             >
               <option value="all">Todas as Turmas</option>
-              {classes.map(c => (
+              {subsystemFilteredClasses.map(c => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
             </select>
@@ -7767,7 +7806,7 @@ function TeachersAcademicView({ teachers, classes, onUpdateTeachers, onSelectCla
   );
 }
 
-function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, teachers, onUpdateTeachers, schoolSettings, showToast }: { 
+function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, teachers, onUpdateTeachers, schoolSettings, schoolSubsystems, showToast }: { 
   classes: Class[], 
   students: Student[],
   grades: Grade[],
@@ -7776,6 +7815,7 @@ function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, tea
   teachers: Teacher[],
   onUpdateTeachers?: (newTeachers: Teacher[]) => void,
   schoolSettings?: SchoolSettings,
+  schoolSubsystems?: AngolanEducationSubsystem[],
   showToast?: (message: string, type: 'success' | 'error' | 'info' | 'warning') => void
 }) {
   const [topTab, setTopTab] = useState<'Classes' | 'Teachers'>('Classes');
@@ -7783,6 +7823,7 @@ function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, tea
   const [activeTab, setActiveTab] = useState<'1T' | '2T' | '3T' | 'Anual'>('1T');
   const [isEditingClassName, setIsEditingClassName] = useState(false);
   const [tempClassName, setTempClassName] = useState('');
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
   const [levelFilter, setLevelFilter] = useState<string>('Todos');
   const [classSearchTerm, setClassSearchTerm] = useState('');
   const [isEditingGrades, setIsEditingGrades] = useState(false);
@@ -7792,14 +7833,37 @@ function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, tea
     setIsEditingGrades(false);
   }, [activeTab, selectedClass]);
 
+  const availableSubsystems = useMemo(() => {
+    const set = new Set<AngolanEducationSubsystem>(schoolSubsystems || []);
+    classes.forEach(c => set.add(inferClassSubsystem(c)));
+    return ANGOLA_EDUCATION_SUBSYSTEMS.filter(m => set.size === 0 || set.has(m.id));
+  }, [schoolSubsystems, classes]);
+
+  const availableLevelOptions = useMemo(() => {
+    if (subsystemFilter !== 'Todos') {
+      const fromSub = getLevelsForSubsystems([subsystemFilter as AngolanEducationSubsystem]);
+      const existing = classes
+        .filter(c => inferClassSubsystem(c) === subsystemFilter)
+        .map(c => c.level)
+        .filter(l => l && !fromSub.includes(l));
+      return Array.from(new Set([...fromSub, ...existing]));
+    }
+    const baseLevels = (schoolSubsystems && schoolSubsystems.length > 0)
+      ? getLevelsForSubsystems(schoolSubsystems)
+      : LEVELS.filter(l => l !== 'Todos');
+    const existing = classes.map(c => c.level).filter(l => l && !baseLevels.includes(l));
+    return Array.from(new Set([...baseLevels, ...existing]));
+  }, [subsystemFilter, schoolSubsystems, classes]);
+
   const filteredClasses = useMemo(() => {
     const q = classSearchTerm.toLowerCase();
     return classes.filter(c => {
+      const matchesSubsystem = subsystemFilter === 'Todos' || inferClassSubsystem(c) === subsystemFilter;
       const matchesLevel = levelFilter === 'Todos' || c.level === levelFilter;
       const matchesSearch = !q || c.name.toLowerCase().includes(q);
-      return matchesLevel && matchesSearch;
+      return matchesSubsystem && matchesLevel && matchesSearch;
     });
-  }, [classes, levelFilter, classSearchTerm]);
+  }, [classes, subsystemFilter, levelFilter, classSearchTerm]);
 
   const studentCountByClassId = useMemo(() => {
     const map = new Map<string, number>();
@@ -8243,21 +8307,39 @@ function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, tea
                 />
               </div>
             </div>
-            <div className="flex flex-wrap gap-1.5 p-1.5 bg-neutral-100 rounded-[24px] w-fit border border-neutral-200/50">
-              {LEVELS.map((lvl) => (
-                <button
-                  key={lvl}
-                  onClick={() => setLevelFilter(lvl)}
-                  className={cn(
-                    "px-6 py-2.5 rounded-[18px] text-xs font-black uppercase tracking-widest transition-all",
-                    levelFilter === lvl 
-                      ? "bg-white text-emerald-600 shadow-sm" 
-                      : "text-neutral-400 hover:text-neutral-600"
-                  )}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative min-w-[220px]">
+                <select
+                  value={subsystemFilter}
+                  onChange={(e) => {
+                    setSubsystemFilter(e.target.value);
+                    setLevelFilter('Todos');
+                  }}
+                  aria-label="Filtrar pautas por subsistema"
+                  className="appearance-none w-full pl-4 pr-10 py-3 bg-white border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-800 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all cursor-pointer"
                 >
-                  {lvl}
-                </button>
-              ))}
+                  <option value="Todos">Todos os Subsistemas</option>
+                  {availableSubsystems.map((sub) => (
+                    <option key={sub.id} value={sub.id}>{sub.shortName}</option>
+                  ))}
+                </select>
+                <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+              </div>
+
+              <div className="relative min-w-[190px]">
+                <select
+                  value={levelFilter}
+                  onChange={(e) => setLevelFilter(e.target.value)}
+                  aria-label="Filtrar pautas por classe ou nível"
+                  className="appearance-none w-full pl-4 pr-10 py-3 bg-white border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-800 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all cursor-pointer"
+                >
+                  <option value="Todos">Todas as Classes / Níveis</option>
+                  {availableLevelOptions.map((lvl) => (
+                    <option key={lvl} value={lvl}>{lvl}</option>
+                  ))}
+                </select>
+                <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+              </div>
             </div>
           </div>
 
@@ -10899,48 +10981,106 @@ function ClassesView({
   maxClasses?: number,
   schoolSubsystems?: AngolanEducationSubsystem[]
 } ) {
-  const subsystemLevels = useMemo(() => {
-    if (schoolSubsystems && schoolSubsystems.length > 0) {
-      const fromSubsystems = getLevelsForSubsystems(schoolSubsystems);
-      const existingClassLevels = classes.map(c => c.level).filter(l => l && !fromSubsystems.includes(l));
-      return Array.from(new Set([...fromSubsystems, ...existingClassLevels]));
-    }
-    return schoolSettings.customLevels || LEVELS.filter(l => l !== 'Todos');
-  }, [schoolSubsystems, schoolSettings.customLevels, classes]);
-
-  const subsystemCourses = useMemo(() => getCoursesForSubsystems(schoolSubsystems), [schoolSubsystems]);
+  const activeSubsystemsList = useMemo(() => {
+    const set = new Set<AngolanEducationSubsystem>(schoolSubsystems || []);
+    classes.forEach(c => set.add(inferClassSubsystem(c)));
+    const ordered = ANGOLA_EDUCATION_SUBSYSTEMS.filter(m => set.size === 0 || set.has(m.id));
+    return ordered.length > 0 ? ordered : ANGOLA_EDUCATION_SUBSYSTEMS;
+  }, [schoolSubsystems, classes]);
 
   const [isAdding, setIsAdding] = useState(false);
   const [editingClass, setEditingClass] = useState<Class | null>(null);
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
   const [levelFilter, setLevelFilter] = useState<string>('Todos');
+  const [shiftFilter, setShiftFilter] = useState<string>('Todos');
   const [viewingClassList, setViewingClassList] = useState<Class | null>(null);
-  const [selectedLevel, setSelectedLevel] = useState<string>(() => subsystemLevels[0] || '1ª Classe');
+
+  const [selectedSubsystem, setSelectedSubsystem] = useState<AngolanEducationSubsystem>(
+    () => (schoolSubsystems && schoolSubsystems[0]) || 'Ensino Geral'
+  );
+  const modalLevels = useMemo(() => {
+    const base = getLevelsForSubsystems([selectedSubsystem]);
+    if (editingClass && editingClass.level && !base.includes(editingClass.level) && inferClassSubsystem(editingClass) === selectedSubsystem) {
+      return [...base, editingClass.level];
+    }
+    return base;
+  }, [selectedSubsystem, editingClass]);
+
+  const modalCourses = useMemo(() => {
+    const base = getCoursesForSubsystems([selectedSubsystem]);
+    if (editingClass?.course && !base.includes(editingClass.course)) {
+      return [...base, editingClass.course];
+    }
+    return base;
+  }, [selectedSubsystem, editingClass]);
+
+  const [selectedLevel, setSelectedLevel] = useState<string>(() => getLevelsForSubsystems([(schoolSubsystems && schoolSubsystems[0]) || 'Ensino Geral'])[0] || '1ª Classe');
+  const [selectedCourse, setSelectedCourse] = useState<string>('Geral');
   const [subjectsText, setSubjectsText] = useState<string>('');
 
   const isClassLimitReached = typeof maxClasses === 'number' && maxClasses > 0 && classes.length >= maxClasses;
 
   useEffect(() => {
     if (editingClass) {
+      const sub = inferClassSubsystem(editingClass);
+      setSelectedSubsystem(sub);
       setSelectedLevel(editingClass.level);
+      setSelectedCourse(editingClass.course || getCoursesForSubsystems([sub])[0] || 'Geral');
       setSubjectsText(editingClass.subjects ? editingClass.subjects.join('\n') : getSubjectsByLevel(editingClass.level, editingClass.course).join('\n'));
-    } else {
-      const defaultLvl = subsystemLevels[0] || '1ª Classe';
+    } else if (isAdding) {
+      const defaultSub = (subsystemFilter !== 'Todos' ? subsystemFilter as AngolanEducationSubsystem : (schoolSubsystems && schoolSubsystems[0]) || activeSubsystemsList[0]?.id || 'Ensino Geral');
+      const defaultLvls = getLevelsForSubsystems([defaultSub]);
+      const defaultLvl = (levelFilter !== 'Todos' && defaultLvls.includes(levelFilter)) ? levelFilter : (defaultLvls[0] || '1ª Classe');
+      const defaultCourse = getCoursesForSubsystems([defaultSub])[0] || 'Geral';
+      setSelectedSubsystem(defaultSub);
       setSelectedLevel(defaultLvl);
-      setSubjectsText(getSubjectsByLevel(defaultLvl).join('\n'));
+      setSelectedCourse(defaultCourse);
+      setSubjectsText(getSubjectsByLevel(defaultLvl, defaultCourse).join('\n'));
     }
-  }, [editingClass, subsystemLevels]);
+  }, [editingClass, isAdding]);
+
+  const handleModalSubsystemChange = (newSub: AngolanEducationSubsystem) => {
+    setSelectedSubsystem(newSub);
+    const lvls = getLevelsForSubsystems([newSub]);
+    const nextLvl = lvls.includes(selectedLevel) ? selectedLevel : (lvls[0] || '1ª Classe');
+    const courses = getCoursesForSubsystems([newSub]);
+    const nextCourse = courses.includes(selectedCourse) ? selectedCourse : (courses[0] || 'Geral');
+    setSelectedLevel(nextLvl);
+    setSelectedCourse(nextCourse);
+    if (!editingClass) {
+      setSubjectsText(getSubjectsByLevel(nextLvl, nextCourse).join('\n'));
+    }
+  };
 
   useEffect(() => {
     if (!editingClass && selectedLevel) {
-      setSubjectsText(getSubjectsByLevel(selectedLevel, undefined).join('\n'));
+      setSubjectsText(getSubjectsByLevel(selectedLevel, selectedCourse).join('\n'));
     }
-  }, [selectedLevel, editingClass]);
+  }, [selectedLevel, selectedCourse, editingClass]);
 
-  const levels = ['Todos', ...subsystemLevels];
+  const filterLevelOptions = useMemo(() => {
+    if (subsystemFilter !== 'Todos') {
+      const fromSub = getLevelsForSubsystems([subsystemFilter as AngolanEducationSubsystem]);
+      const existing = classes
+        .filter(c => inferClassSubsystem(c) === subsystemFilter)
+        .map(c => c.level)
+        .filter(l => l && !fromSub.includes(l));
+      return Array.from(new Set([...fromSub, ...existing]));
+    }
+    if (schoolSubsystems && schoolSubsystems.length > 0) {
+      const fromSubsystems = getLevelsForSubsystems(schoolSubsystems);
+      const existingClassLevels = classes.map(c => c.level).filter(l => l && !fromSubsystems.includes(l));
+      return Array.from(new Set([...fromSubsystems, ...existingClassLevels]));
+    }
+    return schoolSettings.customLevels || LEVELS.filter(l => l !== 'Todos');
+  }, [subsystemFilter, schoolSubsystems, schoolSettings.customLevels, classes]);
 
-  const filteredClasses = levelFilter === 'Todos' 
-    ? classes 
-    : classes.filter(c => c.level === levelFilter);
+  const filteredClasses = classes.filter(c => {
+    if (subsystemFilter !== 'Todos' && inferClassSubsystem(c) !== subsystemFilter) return false;
+    if (levelFilter !== 'Todos' && c.level !== levelFilter) return false;
+    if (shiftFilter !== 'Todos' && c.shift !== shiftFilter) return false;
+    return true;
+  });
 
   const exportClassStudentListExcel = (cls: Class) => {
     const classStudents = students
@@ -10996,8 +11136,9 @@ function ClassesView({
     const classData: Class = {
       id: generatedId,
       name: formData.get('name') as string,
-      level: formData.get('level') as string,
-      course: formData.get('course') as any,
+      level: selectedLevel,
+      course: (formData.get('course') as string) || selectedCourse,
+      subsystem: selectedSubsystem,
       shift: formData.get('shift') as 'Manhã' | 'Tarde' | 'Noite',
       room: formData.get('room') as string,
       capacity: Number(formData.get('capacity')),
@@ -11074,22 +11215,69 @@ function ClassesView({
         </div>
       )}
 
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 no-print">
-        <div className="flex flex-wrap gap-1.5 p-1.5 bg-neutral-100 rounded-[24px] w-fit border border-neutral-200/50">
-          {levels.map((lvl) => (
-            <button
-              key={lvl}
-              onClick={() => setLevelFilter(lvl)}
-              className={cn(
-                "px-4 sm:px-6 py-2.5 rounded-[18px] text-xs font-black uppercase tracking-widest transition-all",
-                levelFilter === lvl 
-                  ? "bg-white text-emerald-600 shadow-sm" 
-                  : "text-neutral-400 hover:text-neutral-600"
-              )}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 no-print">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative min-w-[230px]">
+            <select
+              value={subsystemFilter}
+              onChange={(e) => {
+                setSubsystemFilter(e.target.value);
+                setLevelFilter('Todos');
+              }}
+              aria-label="Filtrar turmas por subsistema de ensino"
+              className="appearance-none w-full pl-4 pr-10 py-3.5 bg-white border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-800 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all cursor-pointer shadow-sm"
             >
-              {lvl}
+              <option value="Todos">Todos os Subsistemas</option>
+              {activeSubsystemsList.map((sub) => (
+                <option key={sub.id} value={sub.id}>{sub.shortName}</option>
+              ))}
+            </select>
+            <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+          </div>
+
+          <div className="relative min-w-[200px]">
+            <select
+              value={levelFilter}
+              onChange={(e) => setLevelFilter(e.target.value)}
+              aria-label="Filtrar turmas por classe ou nível"
+              className="appearance-none w-full pl-4 pr-10 py-3.5 bg-white border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-800 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all cursor-pointer shadow-sm"
+            >
+              <option value="Todos">Todas as Classes / Níveis</option>
+              {filterLevelOptions.map((lvl) => (
+                <option key={lvl} value={lvl}>{lvl}</option>
+              ))}
+            </select>
+            <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+          </div>
+
+          <div className="relative min-w-[160px]">
+            <select
+              value={shiftFilter}
+              onChange={(e) => setShiftFilter(e.target.value)}
+              aria-label="Filtrar turmas por turno"
+              className="appearance-none w-full pl-4 pr-10 py-3.5 bg-white border border-neutral-200 rounded-2xl text-sm font-bold text-neutral-800 outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all cursor-pointer shadow-sm"
+            >
+              <option value="Todos">Todos os Turnos</option>
+              <option value="Manhã">Manhã</option>
+              <option value="Tarde">Tarde</option>
+              <option value="Noite">Noite</option>
+            </select>
+            <ChevronDown size={16} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+          </div>
+
+          {(subsystemFilter !== 'Todos' || levelFilter !== 'Todos' || shiftFilter !== 'Todos') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSubsystemFilter('Todos');
+                setLevelFilter('Todos');
+                setShiftFilter('Todos');
+              }}
+              className="px-3 py-2 text-xs font-bold text-neutral-500 hover:text-neutral-900 transition-colors"
+            >
+              Limpar
             </button>
-          ))}
+          )}
         </div>
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 w-full lg:w-auto">
           <button 
@@ -11281,33 +11469,59 @@ function ClassesView({
             </div>
             <form className="p-6 sm:p-10 space-y-6 sm:space-y-8 overflow-y-auto flex-1" onSubmit={handleSubmit}>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                <div className="space-y-2 sm:col-span-2">
+                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Subsistema de Ensino</label>
+                  <div className="relative">
+                    <select
+                      name="subsystem"
+                      value={selectedSubsystem}
+                      onChange={(e) => handleModalSubsystemChange(e.target.value as AngolanEducationSubsystem)}
+                      className="w-full p-4 pr-10 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all appearance-none cursor-pointer"
+                    >
+                      {activeSubsystemsList.map((sub) => (
+                        <option key={sub.id} value={sub.id}>{sub.name}</option>
+                      ))}
+                    </select>
+                    <ChevronDown size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                  </div>
+                </div>
                 <div className="space-y-2">
                   <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Nome da Turma</label>
                   <input name="name" defaultValue={editingClass?.name} required placeholder="Ex: 10ª Classe - A" className="w-full p-4 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all" />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Nível de Ensino</label>
-                  <select 
-                    name="level" 
-                    value={selectedLevel}
-                    onChange={(e) => setSelectedLevel(e.target.value)}
-                    className="w-full p-4 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all appearance-none"
-                  >
-                    {levels.filter(l => l !== 'Todos').map(l => <option key={l} value={l}>{l}</option>)}
-                  </select>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Nível / Classe / Ano</label>
+                  <div className="relative">
+                    <select 
+                      name="level" 
+                      value={selectedLevel}
+                      onChange={(e) => setSelectedLevel(e.target.value)}
+                      className="w-full p-4 pr-10 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all appearance-none cursor-pointer"
+                    >
+                      {modalLevels.map(l => <option key={l} value={l}>{l}</option>)}
+                    </select>
+                    <ChevronDown size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                  </div>
                 </div>
-                {selectedLevel.match(/^(10ª|11ª|12ª|13ª) Classe|^[1-5]º Ano/) && (
+                {(selectedSubsystem === 'Ensino Secundário Técnico-Profissional' ||
+                  selectedSubsystem === 'Formação de Professores' ||
+                  selectedSubsystem === 'Ensino Superior' ||
+                  selectedLevel.match(/^(10ª|11ª|12ª|13ª) Classe|^[1-5]º Ano/)) && (
                   <div className="space-y-2">
                     <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Curso / Área</label>
-                    <select 
-                      name="course" 
-                      defaultValue={editingClass?.course || subsystemCourses[0] || 'Geral'} 
-                      className="w-full p-4 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all appearance-none"
-                    >
-                      {Array.from(new Set([...subsystemCourses, ...(editingClass?.course ? [editingClass.course] : [])])).map(c => (
-                        <option key={c} value={c}>{c === 'Geral' ? 'Ensino Geral' : c}</option>
-                      ))}
-                    </select>
+                    <div className="relative">
+                      <select 
+                        name="course" 
+                        value={selectedCourse}
+                        onChange={(e) => setSelectedCourse(e.target.value)}
+                        className="w-full p-4 pr-10 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all appearance-none cursor-pointer"
+                      >
+                        {modalCourses.map(c => (
+                          <option key={c} value={c}>{c === 'Geral' ? 'Ensino Geral' : c}</option>
+                        ))}
+                      </select>
+                      <ChevronDown size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                    </div>
                   </div>
                 )}
                 <div className="space-y-2">

@@ -19,8 +19,8 @@ import {
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { AbsenceRecord, Class, SchoolSettings, Student, SystemUser, TeacherAssignment } from './types';
-import { ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK } from './constants';
+import { AbsenceRecord, Class, SchoolSettings, Student, SystemUser, TeacherAssignment, AngolanEducationSubsystem } from './types';
+import { ANGOLA_EDUCATION_SUBSYSTEMS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK, inferClassSubsystem } from './constants';
 
 type AttendanceTab = 'diario' | 'historico' | 'resumo';
 type TrimesterPeriod = '1º Trimestre' | '2º Trimestre' | '3º Trimestre';
@@ -32,6 +32,7 @@ interface AttendanceViewProps {
   onSaveAbsence: (record: AbsenceRecord) => void;
   onDeleteAbsence: (id: string) => void;
   schoolSettings: SchoolSettings;
+  schoolSubsystems?: AngolanEducationSubsystem[];
   currentUser: SystemUser | null;
   portalTeacher?: { id: string; name: string; assignments: TeacherAssignment[]; schoolId?: string } | null;
   showToast?: (message: string, type: 'success' | 'error' | 'info' | 'warning') => void;
@@ -282,6 +283,7 @@ export function AttendanceView({
   onSaveAbsence,
   onDeleteAbsence,
   schoolSettings,
+  schoolSubsystems,
   currentUser,
   portalTeacher = null,
   showToast
@@ -293,6 +295,7 @@ export function AttendanceView({
   const actorId = portalTeacher?.id || currentUser?.id;
 
   const [activeTab, setActiveTab] = useState<AttendanceTab>('diario');
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISO());
   const [selectedPeriod, setSelectedPeriod] = useState<TrimesterPeriod>('1º Trimestre');
   const [dailySearch, setDailySearch] = useState('');
@@ -348,6 +351,17 @@ export function AttendanceView({
     });
   }, [classes, currentUser, portalTeacher]);
 
+  const availableSubsystems = useMemo(() => {
+    const set = new Set<AngolanEducationSubsystem>(schoolSubsystems || []);
+    scopedClasses.forEach((c) => set.add(inferClassSubsystem(c)));
+    return ANGOLA_EDUCATION_SUBSYSTEMS.filter((m) => set.size === 0 || set.has(m.id));
+  }, [schoolSubsystems, scopedClasses]);
+
+  const subsystemFilteredClasses = useMemo(() => {
+    if (subsystemFilter === 'Todos') return scopedClasses;
+    return scopedClasses.filter((c) => inferClassSubsystem(c) === subsystemFilter);
+  }, [scopedClasses, subsystemFilter]);
+
   const classMap = useMemo(() => {
     const map = new Map<string, Class>();
     scopedClasses.forEach((c) => map.set(c.id, c));
@@ -363,12 +377,12 @@ export function AttendanceView({
   const [selectedClassId, setSelectedClassId] = useState<string>(() => scopedClasses[0]?.id || '');
 
   useEffect(() => {
-    if (scopedClasses.length > 0 && !scopedClasses.some((c) => c.id === selectedClassId)) {
-      setSelectedClassId(scopedClasses[0].id);
-    } else if (scopedClasses.length === 0 && selectedClassId !== '') {
+    if (subsystemFilteredClasses.length > 0 && !subsystemFilteredClasses.some((c) => c.id === selectedClassId)) {
+      setSelectedClassId(subsystemFilteredClasses[0].id);
+    } else if (subsystemFilteredClasses.length === 0 && selectedClassId !== '') {
       setSelectedClassId('');
     }
-  }, [scopedClasses, selectedClassId]);
+  }, [subsystemFilteredClasses, selectedClassId]);
 
   const selectedClass = useMemo(
     () => scopedClasses.find((c) => c.id === selectedClassId),
@@ -693,6 +707,10 @@ export function AttendanceView({
     const q = historySearch.trim().toLowerCase();
     return scopedAbsences
       .filter((a) => {
+        if (subsystemFilter !== 'Todos') {
+          const cls = classMap.get(a.classId);
+          if (!cls || inferClassSubsystem(cls) !== subsystemFilter) return false;
+        }
         if (historyClassFilter !== 'Todas' && a.classId !== historyClassFilter) return false;
         if (historySubjectFilter !== 'Todas' && a.subject !== historySubjectFilter) return false;
         if (historyPeriodFilter !== 'Todos' && a.period !== historyPeriodFilter) return false;
@@ -722,6 +740,7 @@ export function AttendanceView({
       });
   }, [
     scopedAbsences,
+    subsystemFilter,
     historyClassFilter,
     historySubjectFilter,
     historyPeriodFilter,
@@ -791,6 +810,10 @@ export function AttendanceView({
     return students
       .filter((s) => {
         if (!allowedClassIds.has(s.classId)) return false;
+        if (subsystemFilter !== 'Todos') {
+          const cls = classMap.get(s.classId);
+          if (!cls || inferClassSubsystem(cls) !== subsystemFilter) return false;
+        }
         if (summaryClassFilter !== 'Todas' && s.classId !== summaryClassFilter) return false;
         if (q && !s.name.toLowerCase().includes(q) && !(classMap.get(s.classId)?.name.toLowerCase() || '').includes(q)) {
           return false;
@@ -835,6 +858,7 @@ export function AttendanceView({
     scopedAbsences,
     students,
     classMap,
+    subsystemFilter,
     summaryClassFilter,
     summaryPeriodFilter,
     summaryMonthFilter,
@@ -1230,7 +1254,30 @@ export function AttendanceView({
         <div className="space-y-5">
           {/* Date, Class, Subject, Period Controls */}
           <div className="no-print bg-white border border-neutral-200 rounded-2xl p-4 sm:p-5 space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
+              {/* Subsistema */}
+              <div>
+                <label className="block text-xs font-medium text-neutral-500 mb-1.5">Subsistema</label>
+                <div className="relative">
+                  <select
+                    value={subsystemFilter}
+                    onChange={(e) => {
+                      setSubsystemFilter(e.target.value);
+                      setHistoryClassFilter('Todas');
+                      setSummaryClassFilter('Todas');
+                    }}
+                    aria-label="Filtrar chamada por subsistema"
+                    className="w-full appearance-none pl-3 pr-8 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-900 outline-none focus:border-emerald-600 cursor-pointer"
+                  >
+                    <option value="Todos">Todos os Subsistemas</option>
+                    {availableSubsystems.map((sub) => (
+                      <option key={sub.id} value={sub.id}>{sub.shortName}</option>
+                    ))}
+                  </select>
+                  <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                </div>
+              </div>
+
               {/* Date selector with prev/next */}
               <div>
                 <label className="block text-xs font-medium text-neutral-500 mb-1.5">Data da Aula</label>
@@ -1280,7 +1327,7 @@ export function AttendanceView({
                     onChange={(e) => setSelectedClassId(e.target.value)}
                     className="w-full appearance-none pl-3 pr-8 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-900 outline-none focus:border-emerald-600 cursor-pointer"
                   >
-                    {scopedClasses.map((c) => (
+                    {subsystemFilteredClasses.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} · {c.level} ({c.shift})
                       </option>
@@ -1588,12 +1635,27 @@ export function AttendanceView({
             </div>
 
             <select
+              value={subsystemFilter}
+              onChange={(e) => {
+                setSubsystemFilter(e.target.value);
+                setHistoryClassFilter('Todas');
+              }}
+              aria-label="Filtrar histórico por subsistema"
+              className="px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-800 outline-none focus:border-emerald-600"
+            >
+              <option value="Todos">Todos os Subsistemas</option>
+              {availableSubsystems.map((sub) => (
+                <option key={sub.id} value={sub.id}>{sub.shortName}</option>
+              ))}
+            </select>
+
+            <select
               value={historyClassFilter}
               onChange={(e) => setHistoryClassFilter(e.target.value)}
               className="px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-800 outline-none focus:border-emerald-600"
             >
               <option value="Todas">Todas as Turmas</option>
-              {scopedClasses.map((c) => (
+              {subsystemFilteredClasses.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>
@@ -1644,7 +1706,8 @@ export function AttendanceView({
               className="px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold font-mono text-neutral-800 outline-none focus:border-emerald-600"
             />
 
-            {(historyClassFilter !== 'Todas' ||
+            {(subsystemFilter !== 'Todos' ||
+              historyClassFilter !== 'Todas' ||
               historySubjectFilter !== 'Todas' ||
               historyPeriodFilter !== 'Todos' ||
               historyStatusFilter !== 'Todas' ||
@@ -1653,6 +1716,7 @@ export function AttendanceView({
               <button
                 type="button"
                 onClick={() => {
+                  setSubsystemFilter('Todos');
                   setHistoryClassFilter('Todas');
                   setHistorySubjectFilter('Todas');
                   setHistoryPeriodFilter('Todos');
@@ -1819,12 +1883,27 @@ export function AttendanceView({
             </div>
 
             <select
+              value={subsystemFilter}
+              onChange={(e) => {
+                setSubsystemFilter(e.target.value);
+                setSummaryClassFilter('Todas');
+              }}
+              aria-label="Filtrar resumo por subsistema"
+              className="px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-800 outline-none focus:border-emerald-600"
+            >
+              <option value="Todos">Todos os Subsistemas</option>
+              {availableSubsystems.map((sub) => (
+                <option key={sub.id} value={sub.id}>{sub.shortName}</option>
+              ))}
+            </select>
+
+            <select
               value={summaryClassFilter}
               onChange={(e) => setSummaryClassFilter(e.target.value)}
               className="px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-800 outline-none focus:border-emerald-600"
             >
               <option value="Todas">Todas as Turmas</option>
-              {scopedClasses.map((c) => (
+              {subsystemFilteredClasses.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>

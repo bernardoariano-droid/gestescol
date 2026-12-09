@@ -27,9 +27,10 @@ import {
   SchoolRecursoConfig,
   SchoolSettings,
   Student,
-  SystemUser
+  SystemUser,
+  AngolanEducationSubsystem
 } from './types';
-import { ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK } from './constants';
+import { ANGOLA_EDUCATION_SUBSYSTEMS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK, inferClassSubsystem } from './constants';
 import { fetchRecursoConfigFromSupabase, upsertRecursoConfigToSupabase } from './supabase';
 
 type RecursoTab = 'resumo' | 'alunos_recurso' | 'disciplinas' | 'todos_alunos' | 'config';
@@ -110,6 +111,7 @@ interface RecursoViewProps {
   ) => number;
   schoolSettings: SchoolSettings;
   currentSchoolId: string;
+  schoolSubsystems?: AngolanEducationSubsystem[];
   currentUser: SystemUser | null;
   showToast?: (message: string, type: 'success' | 'error' | 'info' | 'warning') => void;
   onAuditLog?: (action: string, details: string) => void;
@@ -391,6 +393,7 @@ export function RecursoView({
   getGrade,
   schoolSettings,
   currentSchoolId,
+  schoolSubsystems,
   currentUser,
   showToast,
   onAuditLog,
@@ -409,6 +412,7 @@ export function RecursoView({
   const [evalPhase, setEvalPhase] = useState<EvalPhase>('pre_recurso');
 
   // Filters
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
   const [levelFilter, setLevelFilter] = useState<string>('Todos');
   const [classFilter, setClassFilter] = useState<string>('Todas');
   const [subjectFilter, setSubjectFilter] = useState<string>('Todas');
@@ -778,15 +782,31 @@ export function RecursoView({
     return { byStudentAny, byStudentPeriod, byStudentSubAny, byStudentSubPeriod };
   }, [grades]);
 
-  // Visible classes based on level/class/shift filters
+  const availableSubsystems = useMemo(() => {
+    const set = new Set<AngolanEducationSubsystem>(schoolSubsystems || []);
+    scopedClasses.forEach((c) => set.add(inferClassSubsystem(c)));
+    return ANGOLA_EDUCATION_SUBSYSTEMS.filter((m) => set.size === 0 || set.has(m.id));
+  }, [schoolSubsystems, scopedClasses]);
+
+  const filteredAvailableLevels = useMemo(() => {
+    const set = new Set<string>();
+    scopedClasses.forEach((c) => {
+      if (subsystemFilter !== 'Todos' && inferClassSubsystem(c) !== subsystemFilter) return;
+      set.add(normalizeLevelLabel(c.level));
+    });
+    return Array.from(set).sort(sortLevels);
+  }, [scopedClasses, subsystemFilter]);
+
+  // Visible classes based on subsystem/level/class/shift filters
   const classOptionsForFilter = useMemo(
     () =>
       scopedClasses.filter((c) => {
+        if (subsystemFilter !== 'Todos' && inferClassSubsystem(c) !== subsystemFilter) return false;
         if (levelFilter !== 'Todos' && normalizeLevelLabel(c.level) !== normalizeLevelLabel(levelFilter)) return false;
         if (shiftFilter !== 'Todos' && c.shift !== shiftFilter) return false;
         return true;
       }),
-    [scopedClasses, levelFilter, shiftFilter]
+    [scopedClasses, subsystemFilter, levelFilter, shiftFilter]
   );
 
   const visibleClasses = useMemo(
@@ -1792,6 +1812,27 @@ export function RecursoView({
 
             <div className="relative">
               <select
+                value={subsystemFilter}
+                onChange={(e) => {
+                  setSubsystemFilter(e.target.value);
+                  setLevelFilter('Todos');
+                  setClassFilter('Todas');
+                }}
+                aria-label="Filtrar por subsistema"
+                className="appearance-none pl-3 pr-8 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-800 outline-none focus:border-emerald-600 cursor-pointer"
+              >
+                <option value="Todos">Todos os Subsistemas</option>
+                {availableSubsystems.map((sub) => (
+                  <option key={sub.id} value={sub.id}>
+                    {sub.shortName}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+            </div>
+
+            <div className="relative">
+              <select
                 value={levelFilter}
                 onChange={(e) => {
                   setLevelFilter(e.target.value);
@@ -1801,7 +1842,7 @@ export function RecursoView({
                 className="appearance-none pl-3 pr-8 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-800 outline-none focus:border-emerald-600 cursor-pointer"
               >
                 <option value="Todos">Todas as Classes</option>
-                {availableLevels.map((lv) => (
+                {filteredAvailableLevels.map((lv) => (
                   <option key={lv} value={lv}>
                     {lv}
                   </option>
@@ -1864,10 +1905,11 @@ export function RecursoView({
               </div>
             )}
 
-            {(levelFilter !== 'Todos' || classFilter !== 'Todas' || shiftFilter !== 'Todos' || subjectFilter !== 'Todas' || searchTerm) && (
+            {(subsystemFilter !== 'Todos' || levelFilter !== 'Todos' || classFilter !== 'Todas' || shiftFilter !== 'Todos' || subjectFilter !== 'Todas' || searchTerm) && (
               <button
                 type="button"
                 onClick={() => {
+                  setSubsystemFilter('Todos');
                   setLevelFilter('Todos');
                   setClassFilter('Todas');
                   setShiftFilter('Todos');

@@ -98,6 +98,37 @@ export function getCoursesForSubsystems(subsystems?: AngolanEducationSubsystem[]
   return result.length > 0 ? result : defaultCourses;
 }
 
+export function inferClassSubsystem(cls: {
+  level?: string;
+  course?: string;
+  subsystem?: AngolanEducationSubsystem;
+}): AngolanEducationSubsystem {
+  if (cls.subsystem && ANGOLA_EDUCATION_SUBSYSTEMS.some(s => s.id === cls.subsystem)) {
+    return cls.subsystem;
+  }
+  const lvl = (cls.level || '').trim();
+  const crs = (cls.course || '').trim();
+
+  if (lvl === 'Iniciação' || lvl.toLowerCase().includes('pré')) {
+    return 'Educação Pré-Escolar';
+  }
+  if (/^(Módulo|Etapa|EJA)/i.test(lvl)) {
+    return 'Educação de Adultos';
+  }
+  if (/^[1-5]º Ano/i.test(lvl)) {
+    return 'Ensino Superior';
+  }
+  const profCourses = ANGOLA_EDUCATION_SUBSYSTEMS.find(s => s.id === 'Formação de Professores')?.courses || [];
+  if (crs && profCourses.includes(crs)) {
+    return 'Formação de Professores';
+  }
+  const techCourses = ANGOLA_EDUCATION_SUBSYSTEMS.find(s => s.id === 'Ensino Secundário Técnico-Profissional')?.courses || [];
+  if ((crs && techCourses.includes(crs)) || lvl === '13ª Classe') {
+    return 'Ensino Secundário Técnico-Profissional';
+  }
+  return 'Ensino Geral';
+}
+
 export const INITIAL_SCHOOLS: School[] = [
   {
     id: 's1',

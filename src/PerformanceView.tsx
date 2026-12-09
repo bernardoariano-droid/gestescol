@@ -26,8 +26,8 @@ import {
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Student, Class, Grade, SchoolSettings, SystemUser } from './types';
-import { ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK } from './constants';
+import { Student, Class, Grade, SchoolSettings, SystemUser, AngolanEducationSubsystem } from './types';
+import { ANGOLA_EDUCATION_SUBSYSTEMS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK, inferClassSubsystem } from './constants';
 
 export type PerformancePeriod = '1º Trimestre' | '2º Trimestre' | '3º Trimestre' | 'Anual';
 type ViewPeriodMode = PerformancePeriod | 'Comparativo';
@@ -121,6 +121,7 @@ interface PerformanceViewProps {
     type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3' | 'Exame' | 'REC'
   ) => number;
   schoolSettings: SchoolSettings;
+  schoolSubsystems?: AngolanEducationSubsystem[];
   currentUser: SystemUser | null;
   showToast?: (message: string, type: 'success' | 'error' | 'info' | 'warning') => void;
 }
@@ -437,11 +438,13 @@ export function PerformanceView({
   grades,
   getGrade,
   schoolSettings,
+  schoolSubsystems,
   currentUser,
   showToast
 }: PerformanceViewProps) {
   const [periodMode, setPeriodMode] = useState<ViewPeriodMode>('1º Trimestre');
   const [groupBy, setGroupBy] = useState<GroupByMode>('turma');
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
   const [levelFilter, setLevelFilter] = useState<string>('Todos');
   const [classFilter, setClassFilter] = useState<string>('Todas');
   const [shiftFilter, setShiftFilter] = useState<string>('Todos');
@@ -473,19 +476,29 @@ export function PerformanceView({
 
   const scopedClassIds = useMemo(() => new Set(scopedClasses.map((c) => c.id)), [scopedClasses]);
 
+  const availableSubsystems = useMemo(() => {
+    const set = new Set<AngolanEducationSubsystem>(schoolSubsystems || []);
+    scopedClasses.forEach((c) => set.add(inferClassSubsystem(c)));
+    return ANGOLA_EDUCATION_SUBSYSTEMS.filter((m) => set.size === 0 || set.has(m.id));
+  }, [schoolSubsystems, scopedClasses]);
+
   const availableLevels = useMemo(() => {
     const set = new Set<string>();
-    scopedClasses.forEach((c) => set.add(c.level));
+    scopedClasses.forEach((c) => {
+      if (subsystemFilter !== 'Todos' && inferClassSubsystem(c) !== subsystemFilter) return;
+      set.add(c.level);
+    });
     return Array.from(set).sort(sortLevels);
-  }, [scopedClasses]);
+  }, [scopedClasses, subsystemFilter]);
 
   const classOptionsForFilter = useMemo(() => {
     return scopedClasses.filter((c) => {
+      if (subsystemFilter !== 'Todos' && inferClassSubsystem(c) !== subsystemFilter) return false;
       if (levelFilter !== 'Todos' && c.level !== levelFilter) return false;
       if (shiftFilter !== 'Todos' && c.shift !== shiftFilter) return false;
       return true;
     });
-  }, [scopedClasses, levelFilter, shiftFilter]);
+  }, [scopedClasses, subsystemFilter, levelFilter, shiftFilter]);
 
   // Pre-index evaluated student & subject pairs in a single O(G) pass
   const gradePresence = useMemo(() => {
@@ -530,6 +543,7 @@ export function PerformanceView({
   // Core period computation function (returns turmaRows, classeRows, totals)
   const allPeriodData = useMemo(() => {
     const visibleClasses = scopedClasses.filter((c) => {
+      if (subsystemFilter !== 'Todos' && inferClassSubsystem(c) !== subsystemFilter) return false;
       if (levelFilter !== 'Todos' && c.level !== levelFilter) return false;
       if (classFilter !== 'Todas' && c.id !== classFilter) return false;
       if (shiftFilter !== 'Todos' && c.shift !== shiftFilter) return false;
@@ -542,7 +556,7 @@ export function PerformanceView({
     for (let i = 0; i < scopedStudents.length; i++) {
       const st = scopedStudents[i];
       if (!st.classId || !scopedClassIds.has(st.classId)) {
-        if (levelFilter === 'Todos' && classFilter === 'Todas' && shiftFilter === 'Todos') {
+        if (subsystemFilter === 'Todos' && levelFilter === 'Todos' && classFilter === 'Todas' && shiftFilter === 'Todos') {
           unassignedStudents.push(st);
         }
         continue;
@@ -967,7 +981,7 @@ export function PerformanceView({
       '3º Trimestre': computeForPeriod('3º Trimestre'),
       Anual: computeForPeriod('Anual')
     };
-  }, [scopedClasses, scopedClassIds, scopedStudents, levelFilter, classFilter, shiftFilter, gradePresence, getGrade]);
+  }, [scopedClasses, scopedClassIds, scopedStudents, subsystemFilter, levelFilter, classFilter, shiftFilter, gradePresence, getGrade]);
 
   const activePeriod: PerformancePeriod = periodMode === 'Comparativo' ? 'Anual' : periodMode;
   const activeData = allPeriodData[activePeriod];
@@ -1614,6 +1628,27 @@ export function PerformanceView({
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative">
               <select
+                value={subsystemFilter}
+                onChange={(e) => {
+                  setSubsystemFilter(e.target.value);
+                  setLevelFilter('Todos');
+                  setClassFilter('Todas');
+                }}
+                aria-label="Filtrar por subsistema"
+                className="appearance-none pl-3 pr-8 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-semibold text-neutral-800 outline-none focus:border-emerald-600 cursor-pointer"
+              >
+                <option value="Todos">Todos os Subsistemas</option>
+                {availableSubsystems.map((sub) => (
+                  <option key={sub.id} value={sub.id}>
+                    {sub.shortName}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+            </div>
+
+            <div className="relative">
+              <select
                 value={levelFilter}
                 onChange={(e) => {
                   setLevelFilter(e.target.value);
@@ -1681,10 +1716,11 @@ export function PerformanceView({
               <ChevronDown size={14} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
             </div>
 
-            {(levelFilter !== 'Todos' || classFilter !== 'Todas' || shiftFilter !== 'Todos' || genderFilter !== 'Todos') && (
+            {(subsystemFilter !== 'Todos' || levelFilter !== 'Todos' || classFilter !== 'Todas' || shiftFilter !== 'Todos' || genderFilter !== 'Todos') && (
               <button
                 type="button"
                 onClick={() => {
+                  setSubsystemFilter('Todos');
                   setLevelFilter('Todos');
                   setClassFilter('Todas');
                   setShiftFilter('Todos');

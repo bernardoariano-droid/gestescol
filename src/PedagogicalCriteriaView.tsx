@@ -28,6 +28,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { Class, Student, Grade, SchoolSettings, PedagogicalCriteria, CriteriaHistoryLog, AngolanEducationSubsystem } from './types';
+import { ANGOLA_EDUCATION_SUBSYSTEMS, getCoursesForSubsystems, getLevelsForSubsystems } from './constants';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { RecursoView } from './RecursoView';
@@ -70,14 +71,50 @@ const EDUCATION_LEVELS = [
   'Ensino Superior'
 ] as const;
 
+const SUBSYSTEM_TO_EDU_LEVELS: Record<string, Array<typeof EDUCATION_LEVELS[number]>> = {
+  'Educação Pré-Escolar': ['Educação Pré-Escolar'],
+  'Ensino Geral': ['Ensino Primário', 'Iº Ciclo do Ensino Secundário', 'IIº Ciclo do Ensino Secundário'],
+  'Ensino Secundário Técnico-Profissional': ['Ensino Técnico-Profissional'],
+  'Formação de Professores': ['Formação de Professores'],
+  'Educação de Adultos (EJA)': ['Educação de Adultos (EJA)'],
+  'Ensino Superior': ['Ensino Superior'],
+};
+
+const EDU_LEVEL_CLASSES: Record<string, string[]> = {
+  'Educação Pré-Escolar': ['Iniciação'],
+  'Ensino Primário': ['1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe'],
+  'Iº Ciclo do Ensino Secundário': ['7ª Classe', '8ª Classe', '9ª Classe'],
+  'IIº Ciclo do Ensino Secundário': ['10ª Classe', '11ª Classe', '12ª Classe'],
+  'Ensino Técnico-Profissional': ['10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe'],
+  'Formação de Professores': ['10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe'],
+  'Educação de Adultos (EJA)': ['Módulo 1', 'Módulo 2', 'Módulo 3', 'Etapa 1', 'Etapa 2', 'Etapa 3', 'EJA'],
+  'Ensino Superior': ['1º Ano', '2º Ano', '3º Ano', '4º Ano', '5º Ano'],
+};
+
 const COURSES = [
   'Geral',
   'Ciências Físicas e Biológicas',
-  'Ciências Económicas e Jurídicas',
+  'Ciências Jurídicas e Económicas',
   'Ciências Sociais',
-  'Técnico de Informática',
-  'Técnico de Gestão Empresarial',
-  'Técnico de Construção Civil'
+  'Informática de Gestão',
+  'Contabilidade e Gestão',
+  'Electricidade',
+  'Mecânica',
+  'Construção Civil',
+  'Enfermagem',
+  'Agronomia',
+  'Magistério Primário',
+  'Educação de Infância',
+  'Ensino Especial',
+  'Língua Portuguesa',
+  'Matemática e Física',
+  'Biologia e Química',
+  'História e Geografia',
+  'Ciências Económicas e Gestão',
+  'Engenharia Informática',
+  'Direito',
+  'Ciências da Educação',
+  'Ciências da Saúde'
 ];
 
 export function getDefaultCriteria(schoolId: string, level: string, year: string = '2024/2025'): PedagogicalCriteria {
@@ -186,15 +223,59 @@ export function PedagogicalCriteriaView({
 
   // State: Context Selection
   const [subsystem, setSubsystem] = useState<PedagogicalCriteria['subsystem']>(() => availableSubsystems[0] || 'Ensino Geral');
-  const [educationLevel, setEducationLevel] = useState<PedagogicalCriteria['educationLevel']>('Iº Ciclo do Ensino Secundário');
+
+  const availableEducationLevels = useMemo(() => {
+    return SUBSYSTEM_TO_EDU_LEVELS[subsystem] || [...EDUCATION_LEVELS];
+  }, [subsystem]);
+
+  const [educationLevel, setEducationLevel] = useState<PedagogicalCriteria['educationLevel']>(
+    () => (SUBSYSTEM_TO_EDU_LEVELS[availableSubsystems[0] || 'Ensino Geral']?.[0] || 'Iº Ciclo do Ensino Secundário')
+  );
   const [levelOrClass, setLevelOrClass] = useState<string>('Todas as Classes do Nível');
+
+  const mappedAngolaSubsystem: AngolanEducationSubsystem =
+    subsystem === 'Educação de Adultos (EJA)' ? 'Educação de Adultos' : (subsystem as AngolanEducationSubsystem);
+
+  const availableClassOptions = useMemo(() => {
+    const byEdu = EDU_LEVEL_CLASSES[educationLevel];
+    if (byEdu && byEdu.length > 0) return byEdu;
+    return getLevelsForSubsystems([mappedAngolaSubsystem]);
+  }, [educationLevel, mappedAngolaSubsystem]);
+
+  const availableCourses = useMemo(() => {
+    const meta = ANGOLA_EDUCATION_SUBSYSTEMS.find(m => m.id === mappedAngolaSubsystem);
+    if (meta?.courses && meta.courses.length > 0) return meta.courses;
+    if (mappedAngolaSubsystem === 'Educação Pré-Escolar' || mappedAngolaSubsystem === 'Educação de Adultos') {
+      return ['Geral'];
+    }
+    return getCoursesForSubsystems([mappedAngolaSubsystem]);
+  }, [mappedAngolaSubsystem]);
+
+  const [course, setCourse] = useState<string>('Geral');
 
   useEffect(() => {
     if (availableSubsystems.length > 0 && !availableSubsystems.includes(subsystem as any)) {
       setSubsystem(availableSubsystems[0]);
     }
   }, [availableSubsystems, subsystem]);
-  const [course, setCourse] = useState<string>('Geral');
+
+  useEffect(() => {
+    if (availableEducationLevels.length > 0 && !availableEducationLevels.includes(educationLevel as any)) {
+      setEducationLevel(availableEducationLevels[0]);
+    }
+  }, [availableEducationLevels, educationLevel]);
+
+  useEffect(() => {
+    if (levelOrClass !== 'Todas as Classes do Nível' && !availableClassOptions.includes(levelOrClass)) {
+      setLevelOrClass('Todas as Classes do Nível');
+    }
+  }, [availableClassOptions, levelOrClass]);
+
+  useEffect(() => {
+    if (availableCourses.length > 0 && !availableCourses.includes(course)) {
+      setCourse(availableCourses[0]);
+    }
+  }, [availableCourses, course]);
   const [academicYear, setAcademicYear] = useState<string>(schoolSettings?.anoLectivo || '2024/2025');
   const [evaluationPeriod, setEvaluationPeriod] = useState<'Anual / Final' | '1º Trimestre' | '2º Trimestre' | '3º Trimestre' | 'Exames'>('Anual / Final');
   const [curriculumPlan, setCurriculumPlan] = useState<string>('Padrão Oficial MED (Angola)');
@@ -678,7 +759,7 @@ export function PedagogicalCriteriaView({
                 onChange={(e) => setEducationLevel(e.target.value as any)}
                 className="w-full px-3 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold text-neutral-800 outline-none focus:border-blue-500 disabled:opacity-75"
               >
-                {EDUCATION_LEVELS.map(lvl => (
+                {availableEducationLevels.map(lvl => (
                   <option key={lvl} value={lvl}>{lvl}</option>
                 ))}
               </select>
@@ -696,40 +777,13 @@ export function PedagogicalCriteriaView({
                 className="w-full px-3 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold text-neutral-800 outline-none focus:border-blue-500 disabled:opacity-75"
               >
                 <option value="Todas as Classes do Nível">Todas as Classes do Nível</option>
-                <option value="Iniciação">Iniciação</option>
-                <option value="1ª Classe">1ª Classe</option>
-                <option value="2ª Classe">2ª Classe</option>
-                <option value="3ª Classe">3ª Classe</option>
-                <option value="4ª Classe">4ª Classe</option>
-                <option value="5ª Classe">5ª Classe</option>
-                <option value="6ª Classe">6ª Classe (Terminal)</option>
-                <option value="7ª Classe">7ª Classe</option>
-                <option value="8ª Classe">8ª Classe</option>
-                <option value="9ª Classe">9ª Classe (Terminal)</option>
-                <option value="10ª Classe">10ª Classe</option>
-                <option value="11ª Classe">11ª Classe</option>
-                <option value="12ª Classe">12ª Classe (Terminal)</option>
-                <option value="13ª Classe">13ª Classe (Terminal)</option>
-                <option value="Etapa 1">Etapa 1 (EJA)</option>
-                <option value="Etapa 2">Etapa 2 (EJA)</option>
-                <option value="Etapa 3">Etapa 3 (EJA)</option>
-                <option value="Módulo 1">Módulo 1 (EJA)</option>
-                <option value="Módulo 2">Módulo 2 (EJA)</option>
-                <option value="Módulo 3">Módulo 3 (EJA)</option>
-                <option value="EJA">EJA</option>
-                {(schoolSettings?.customLevels || [])
-                  .filter(
-                    (lv) =>
-                      ![
-                        'Iniciação',
-                        '1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe',
-                        '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe',
-                        'Etapa 1', 'Etapa 2', 'Etapa 3', 'Módulo 1', 'Módulo 2', 'Módulo 3', 'EJA'
-                      ].includes(lv)
-                  )
-                  .map((lv) => (
-                    <option key={lv} value={lv}>{lv}</option>
-                  ))}
+                {availableClassOptions.map((lv) => (
+                  <option key={lv} value={lv}>
+                    {lv === '6ª Classe' || lv === '9ª Classe' || lv === '12ª Classe' || lv === '13ª Classe'
+                      ? `${lv} (Terminal)`
+                      : lv}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -744,8 +798,8 @@ export function PedagogicalCriteriaView({
                 onChange={(e) => setCourse(e.target.value)}
                 className="w-full px-3 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold text-neutral-800 outline-none focus:border-blue-500 disabled:opacity-75"
               >
-                {COURSES.map(c => (
-                  <option key={c} value={c}>{c}</option>
+                {availableCourses.map(c => (
+                  <option key={c} value={c}>{c === 'Geral' ? 'Geral / Tronco Comum' : c}</option>
                 ))}
               </select>
             </div>
@@ -1545,6 +1599,7 @@ export function PedagogicalCriteriaView({
               }
             }
             currentSchoolId={targetSchoolId}
+            schoolSubsystems={schoolSubsystems}
             currentUser={currentUser}
             showToast={showToast}
             onAuditLog={onAuditLog}
