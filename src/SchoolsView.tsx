@@ -14,13 +14,17 @@ import {
   X,
   Lock,
   UserRound,
-  ShieldAlert
+  ShieldAlert,
+  Layers,
+  GraduationCap
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { School, SystemUser } from './types';
+import { School, SystemUser, Class, AngolanEducationSubsystem } from './types';
+import { ANGOLA_EDUCATION_SUBSYSTEMS } from './constants';
 
 interface SchoolsViewProps {
   schools: School[];
+  classes?: Class[];
   onAddSchool: (school: School, admin: SystemUser) => void;
   onUpdateSchool: (school: School) => void;
   onDeleteSchool: (id: string) => void;
@@ -31,6 +35,7 @@ interface SchoolsViewProps {
 
 export function SchoolsView({ 
   schools, 
+  classes = [],
   onAddSchool, 
   onUpdateSchool, 
   onDeleteSchool,
@@ -54,6 +59,10 @@ export function SchoolsView({
 
   const getSchoolUserCount = (schoolId: string) => {
     return users.filter(u => u.schoolId === schoolId).length;
+  };
+
+  const getSchoolClassCount = (schoolId: string) => {
+    return classes.filter(c => (c.schoolId || 's1') === schoolId).length;
   };
 
   const isSuperAdmin = currentUser?.role === 'Super-Administrador';
@@ -87,6 +96,12 @@ export function SchoolsView({
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {filteredSchools.map((school, i) => {
           const admin = getSchoolAdmin(school.id);
+          const classCount = getSchoolClassCount(school.id);
+          const hasLimit = typeof school.maxClasses === 'number' && school.maxClasses > 0;
+          const isLimitReached = hasLimit && classCount >= (school.maxClasses || 0);
+          const activeSubsystems = (school.subsystems && school.subsystems.length > 0)
+            ? school.subsystems
+            : (['Ensino Geral'] as AngolanEducationSubsystem[]);
           return (
             <div key={`${school.id}-${i}`} className="bg-white p-6 rounded-[32px] border border-neutral-200 shadow-sm hover:shadow-md transition-all group flex flex-col justify-between">
               <div>
@@ -106,6 +121,10 @@ export function SchoolsView({
                   <p className="text-xs font-bold text-neutral-400 flex items-center gap-2">
                     <UserRound size={12} />
                     {getSchoolUserCount(school.id)} Utilizadores
+                  </p>
+                  <p className={`text-xs font-bold flex items-center gap-2 tabular-nums ${isLimitReached ? 'text-rose-600' : 'text-neutral-500'}`}>
+                    <Layers size={12} />
+                    Turmas: {classCount} / {hasLimit ? school.maxClasses : 'Ilimitado'}
                   </p>
                   <p className="text-xs font-bold text-neutral-400 flex items-center gap-2">
                     <FileText size={12} />
@@ -131,7 +150,16 @@ export function SchoolsView({
                   )}
                 </div>
 
-                <div className="pt-4 border-t border-neutral-50 space-y-2 mb-6">
+                <div className="pt-4 border-t border-neutral-50 space-y-2.5 mb-6">
+                  <div>
+                    <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest flex items-center gap-1">
+                      <GraduationCap size={11} />
+                      Subsistemas de Ensino
+                    </p>
+                    <p className="text-xs font-bold text-neutral-800 mt-0.5 leading-relaxed">
+                      {activeSubsystems.join(' · ')}
+                    </p>
+                  </div>
                   <div>
                     <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest">Director Geral</p>
                     <p className="text-xs font-bold text-neutral-700">{school.directorName || 'N/A'}</p>
@@ -239,7 +267,9 @@ function AddSchoolModal({ onClose, onSave, showToast }: AddSchoolModalProps) {
     governoProvincia: 'Governo da Província do Cuanza-Sul',
     administracaoMunicipal: 'Administração Municipal',
     direccaoMunicipal: 'Direcção Municipal da Educação',
-    anoLectivo: '2023/2024'
+    anoLectivo: '2023/2024',
+    maxClasses: undefined,
+    subsystems: ['Ensino Geral']
   });
 
   const [adminData, setAdminData] = useState({
@@ -250,9 +280,30 @@ function AddSchoolModal({ onClose, onSave, showToast }: AddSchoolModalProps) {
 
   const [step, setStep] = useState<1 | 2>(1);
 
+  const toggleSubsystem = (id: AngolanEducationSubsystem) => {
+    const current = schoolData.subsystems || ['Ensino Geral'];
+    if (current.includes(id)) {
+      if (current.length === 1) {
+        showToast('Selecione pelo menos um Subsistema de Ensino.', 'warning');
+        return;
+      }
+      setSchoolData({ ...schoolData, subsystems: current.filter(s => s !== id) });
+    } else {
+      setSchoolData({ ...schoolData, subsystems: [...current, id] });
+    }
+  };
+
   const handleNext = () => {
     if (!schoolData.name) {
       showToast('O Nome da Escola é obrigatório.', 'error');
+      return;
+    }
+    if (!schoolData.subsystems || schoolData.subsystems.length === 0) {
+      showToast('Selecione pelo menos um Subsistema de Ensino.', 'error');
+      return;
+    }
+    if (schoolData.maxClasses !== undefined && schoolData.maxClasses < 1) {
+      showToast('O limite de turmas deve ser igual ou superior a 1 (ou vazio para ilimitado).', 'error');
       return;
     }
     setStep(2);
@@ -282,6 +333,8 @@ function AddSchoolModal({ onClose, onSave, showToast }: AddSchoolModalProps) {
       administracaoMunicipal: schoolData.administracaoMunicipal,
       direccaoMunicipal: schoolData.direccaoMunicipal,
       anoLectivo: schoolData.anoLectivo,
+      maxClasses: schoolData.maxClasses && schoolData.maxClasses > 0 ? Math.floor(schoolData.maxClasses) : undefined,
+      subsystems: (schoolData.subsystems && schoolData.subsystems.length > 0) ? schoolData.subsystems : ['Ensino Geral'],
       subscription: {
         plan: 'Mensal',
         status: 'Activa',
@@ -459,6 +512,62 @@ function AddSchoolModal({ onClose, onSave, showToast }: AddSchoolModalProps) {
                 </div>
               </div>
             </div>
+
+            <div className="pt-4 border-t border-neutral-100 space-y-4">
+              <div className="space-y-2">
+                <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Limite Máximo de Turmas</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={schoolData.maxClasses ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSchoolData({
+                      ...schoolData,
+                      maxClasses: val === '' ? undefined : Math.max(1, parseInt(val, 10) || 1)
+                    });
+                  }}
+                  placeholder="Ex: 20 (vazio = ilimitado)"
+                  className="w-full px-4 py-3 bg-neutral-50 border border-neutral-100 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all tabular-nums"
+                />
+                <p className="text-[11px] text-neutral-400 ml-1">
+                  Define quantas turmas esta escola pode criar no total. Deixe em branco para ilimitado.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">
+                  Subsistemas de Ensino (Angola — Lei de Bases) *
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  {ANGOLA_EDUCATION_SUBSYSTEMS.map((sub) => {
+                    const selected = (schoolData.subsystems || []).includes(sub.id);
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => toggleSubsystem(sub.id)}
+                        className={`text-left p-3 rounded-2xl border transition-all flex items-start gap-3 ${
+                          selected
+                            ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                            : 'bg-neutral-50 border-neutral-100 text-neutral-600 hover:border-neutral-300'
+                        }`}
+                      >
+                        <div className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 mt-0.5 border ${
+                          selected ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-neutral-300'
+                        }`}>
+                          {selected && <Check size={13} />}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-black leading-tight">{sub.name}</div>
+                          <div className="text-[11px] opacity-75 mt-0.5">{sub.description}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
         ) : (
           <div className="p-6 sm:p-8 space-y-5">
@@ -561,11 +670,28 @@ interface EditSchoolModalProps {
 }
 
 function EditSchoolModal({ school, onClose, onSave }: EditSchoolModalProps) {
-  const [formData, setFormData] = useState<School>({ ...school });
+  const [formData, setFormData] = useState<School>({
+    ...school,
+    subsystems: (school.subsystems && school.subsystems.length > 0) ? school.subsystems : ['Ensino Geral']
+  });
+
+  const toggleSubsystem = (id: AngolanEducationSubsystem) => {
+    const current = formData.subsystems || ['Ensino Geral'];
+    if (current.includes(id)) {
+      if (current.length === 1) return;
+      setFormData({ ...formData, subsystems: current.filter(s => s !== id) });
+    } else {
+      setFormData({ ...formData, subsystems: [...current, id] });
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(formData);
+    onSave({
+      ...formData,
+      maxClasses: formData.maxClasses && formData.maxClasses > 0 ? Math.floor(formData.maxClasses) : undefined,
+      subsystems: (formData.subsystems && formData.subsystems.length > 0) ? formData.subsystems : ['Ensino Geral']
+    });
   };
 
   return (
@@ -573,7 +699,7 @@ function EditSchoolModal({ school, onClose, onSave }: EditSchoolModalProps) {
       <motion.div 
         initial={{ opacity: 0, scale: 0.95, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        className="bg-white w-full max-w-md rounded-[40px] shadow-2xl overflow-hidden my-8"
+        className="bg-white w-full max-w-lg rounded-[40px] shadow-2xl overflow-hidden my-8"
       >
         <div className="p-6 sm:p-8 border-b border-neutral-100 flex items-center justify-between bg-neutral-50/50">
           <div>
@@ -589,7 +715,7 @@ function EditSchoolModal({ school, onClose, onSave }: EditSchoolModalProps) {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-4 max-h-[60vh] overflow-y-auto">
+        <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-4 max-h-[65vh] overflow-y-auto">
           <div className="space-y-2">
             <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Nome da Escola *</label>
             <input 
@@ -683,6 +809,59 @@ function EditSchoolModal({ school, onClose, onSave }: EditSchoolModalProps) {
                 <option value="Activo">Activo</option>
                 <option value="Inactivo">Inactivo</option>
               </select>
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-neutral-100 space-y-4">
+            <div className="space-y-2">
+              <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Limite Máximo de Turmas</label>
+              <input
+                type="number"
+                min={1}
+                value={formData.maxClasses ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setFormData({
+                    ...formData,
+                    maxClasses: val === '' ? undefined : Math.max(1, parseInt(val, 10) || 1)
+                  });
+                }}
+                placeholder="Vazio = ilimitado"
+                className="w-full px-4 py-3 bg-neutral-50 border border-neutral-100 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all tabular-nums"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">
+                Subsistemas de Ensino (Angola)
+              </label>
+              <div className="grid grid-cols-1 gap-2">
+                {ANGOLA_EDUCATION_SUBSYSTEMS.map((sub) => {
+                  const selected = (formData.subsystems || []).includes(sub.id);
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => toggleSubsystem(sub.id)}
+                      className={`text-left p-2.5 rounded-2xl border transition-all flex items-start gap-2.5 ${
+                        selected
+                          ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                          : 'bg-neutral-50 border-neutral-100 text-neutral-600 hover:border-neutral-300'
+                      }`}
+                    >
+                      <div className={`w-4 h-4 rounded flex items-center justify-center shrink-0 mt-0.5 border ${
+                        selected ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-neutral-300'
+                      }`}>
+                        {selected && <Check size={11} />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-black leading-tight">{sub.name}</div>
+                        <div className="text-[10px] opacity-75 mt-0.5">{sub.description}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 

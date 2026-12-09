@@ -1,7 +1,102 @@
-import { Student, Class, Teacher, Payment, SystemUser, Expense, School } from './types';
+import { Student, Class, Teacher, Payment, SystemUser, Expense, School, AngolanEducationSubsystem } from './types';
 
 export const ANGOLA_INSIGNIA_URL = '/assets/emblem_of_angola.png';
 export const ANGOLA_INSIGNIA_FALLBACK = 'https://upload.wikimedia.org/wikipedia/commons/thumb/f/ff/Emblem_of_Angola.svg/500px-Emblem_of_Angola.svg.png';
+
+export interface EducationSubsystemMeta {
+  id: AngolanEducationSubsystem;
+  name: string;
+  shortName: string;
+  description: string;
+  levels: string[];
+  courses?: string[];
+}
+
+export const ANGOLA_EDUCATION_SUBSYSTEMS: EducationSubsystemMeta[] = [
+  {
+    id: 'Educação Pré-Escolar',
+    name: 'Subsistema de Educação Pré-Escolar',
+    shortName: 'Pré-Escolar',
+    description: 'Creche, Jardim Infantil e Classe de Iniciação',
+    levels: ['Iniciação'],
+  },
+  {
+    id: 'Ensino Geral',
+    name: 'Subsistema de Ensino Geral',
+    shortName: 'Ensino Geral',
+    description: 'Ensino Primário (1ª–6ª), Iº Ciclo (7ª–9ª) e IIº Ciclo / PUNIV (10ª–12ª)',
+    levels: ['1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe', '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe'],
+    courses: ['Geral', 'Ciências Físicas e Biológicas', 'Ciências Jurídicas e Económicas', 'Ciências Sociais'],
+  },
+  {
+    id: 'Ensino Secundário Técnico-Profissional',
+    name: 'Subsistema de Ensino Secundário Técnico-Profissional',
+    shortName: 'Técnico-Profissional',
+    description: 'Formação Profissional Básica e Ensino Médio Técnico (10ª–13ª Classe)',
+    levels: ['10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe'],
+    courses: ['Informática de Gestão', 'Contabilidade e Gestão', 'Electricidade', 'Mecânica', 'Construção Civil', 'Enfermagem', 'Agronomia'],
+  },
+  {
+    id: 'Formação de Professores',
+    name: 'Subsistema de Formação de Professores',
+    shortName: 'Formação de Professores',
+    description: 'Escolas de Magistério Primário e Secundário (10ª–13ª Classe)',
+    levels: ['10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe'],
+    courses: ['Magistério Primário', 'Educação de Infância', 'Ensino Especial', 'Língua Portuguesa', 'Matemática e Física', 'Biologia e Química', 'História e Geografia'],
+  },
+  {
+    id: 'Educação de Adultos',
+    name: 'Subsistema de Educação de Adultos (EJA)',
+    shortName: 'Educação de Adultos',
+    description: 'Alfabetização, Pós-Alfabetização e Ensino Modular de Adultos',
+    levels: ['Módulo 1', 'Módulo 2', 'Módulo 3', 'Etapa 1', 'Etapa 2', 'Etapa 3', 'EJA'],
+  },
+  {
+    id: 'Ensino Superior',
+    name: 'Subsistema de Ensino Superior',
+    shortName: 'Ensino Superior',
+    description: 'Institutos Superiores, Politécnicos e Universidades (1º–5º Ano)',
+    levels: ['1º Ano', '2º Ano', '3º Ano', '4º Ano', '5º Ano'],
+    courses: ['Ciências Económicas e Gestão', 'Engenharia Informática', 'Direito', 'Ciências da Educação', 'Ciências da Saúde'],
+  },
+];
+
+export function getLevelsForSubsystems(subsystems?: AngolanEducationSubsystem[]): string[] {
+  if (!subsystems || subsystems.length === 0) {
+    return ['Iniciação', '1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe', '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe', 'Etapa 1', 'Etapa 2', 'Etapa 3', 'Módulo 1', 'Módulo 2', 'Módulo 3', 'EJA'];
+  }
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  ANGOLA_EDUCATION_SUBSYSTEMS.forEach((meta) => {
+    if (subsystems.includes(meta.id)) {
+      meta.levels.forEach((lvl) => {
+        if (!seen.has(lvl)) {
+          seen.add(lvl);
+          ordered.push(lvl);
+        }
+      });
+    }
+  });
+  return ordered;
+}
+
+export function getCoursesForSubsystems(subsystems?: AngolanEducationSubsystem[]): string[] {
+  const defaultCourses = ['Geral', 'Ciências Físicas e Biológicas', 'Ciências Jurídicas e Económicas', 'Ciências Sociais'];
+  if (!subsystems || subsystems.length === 0) return defaultCourses;
+  const seen = new Set<string>();
+  const result: string[] = [];
+  ANGOLA_EDUCATION_SUBSYSTEMS.forEach((meta) => {
+    if (subsystems.includes(meta.id) && meta.courses) {
+      meta.courses.forEach((course) => {
+        if (!seen.has(course)) {
+          seen.add(course);
+          result.push(course);
+        }
+      });
+    }
+  });
+  return result.length > 0 ? result : defaultCourses;
+}
 
 export const INITIAL_SCHOOLS: School[] = [
   {
@@ -18,7 +113,8 @@ export const INITIAL_SCHOOLS: School[] = [
     governoProvincia: 'Governo da Província do Cuanza-Sul',
     administracaoMunicipal: 'Administração Municipal do Waku-Kungo',
     direccaoMunicipal: 'Direcção Municipal da Educação',
-    anoLectivo: '2023/2024'
+    anoLectivo: '2023/2024',
+    subsystems: ['Educação Pré-Escolar', 'Ensino Geral', 'Educação de Adultos'],
   },
   {
     id: 's2',
@@ -34,7 +130,8 @@ export const INITIAL_SCHOOLS: School[] = [
     governoProvincia: 'Governo da Província de Luanda',
     administracaoMunicipal: 'Administração Municipal de Luanda',
     direccaoMunicipal: 'Direcção Provincial da Educação de Luanda',
-    anoLectivo: '2023/2024'
+    anoLectivo: '2023/2024',
+    subsystems: ['Ensino Geral'],
   }
 ];
 

@@ -1,6 +1,14 @@
 export type SubscriptionPlan = 'Mensal' | 'Trimestral' | 'Anual';
 export type SubscriptionStatus = 'Activa' | 'Expirada' | 'Pendente';
 
+export type AngolanEducationSubsystem =
+  | 'Educação Pré-Escolar'
+  | 'Ensino Geral'
+  | 'Ensino Secundário Técnico-Profissional'
+  | 'Formação de Professores'
+  | 'Educação de Adultos'
+  | 'Ensino Superior';
+
 export type School = {
   id: string;
   name: string;
@@ -17,6 +25,8 @@ export type School = {
   direccaoMunicipal?: string;
   anoLectivo?: string;
   logoBase64?: string;
+  maxClasses?: number;
+  subsystems?: AngolanEducationSubsystem[];
   subscription?: {
     plan: SubscriptionPlan;
     status: SubscriptionStatus;
@@ -44,7 +54,7 @@ export type Class = {
   id: string;
   name: string; // e.g., 10ª Classe - A
   level: string; // e.g., 10ª Classe
-  course?: 'Geral' | 'Ciências Físicas e Biológicas' | 'Ciências Jurídicas e Económicas' | 'Ciências Sociais';
+  course?: string;
   shift: 'Manhã' | 'Tarde' | 'Noite';
   room: string;
   capacity: number;
@@ -210,8 +220,8 @@ export interface SchoolSettings {
 export type PedagogicalCriteria = {
   id: string;
   schoolId: string;
-  subsystem: 'Ensino Geral' | 'Ensino Secundário Técnico-Profissional' | 'Formação de Professores' | 'Educação de Adultos (EJA)';
-  educationLevel: 'Ensino Primário' | 'Iº Ciclo do Ensino Secundário' | 'IIº Ciclo do Ensino Secundário' | 'Ensino Técnico-Profissional' | 'Educação de Adultos (EJA)';
+  subsystem: 'Educação Pré-Escolar' | 'Ensino Geral' | 'Ensino Secundário Técnico-Profissional' | 'Formação de Professores' | 'Educação de Adultos (EJA)' | 'Ensino Superior';
+  educationLevel: 'Educação Pré-Escolar' | 'Ensino Primário' | 'Iº Ciclo do Ensino Secundário' | 'IIº Ciclo do Ensino Secundário' | 'Ensino Técnico-Profissional' | 'Formação de Professores' | 'Educação de Adultos (EJA)' | 'Ensino Superior';
   levelOrClass: string;
   course?: string;
   academicYear: string;

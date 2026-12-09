@@ -27,7 +27,7 @@ import {
   Building,
   Sparkles
 } from 'lucide-react';
-import { Class, Student, Grade, SchoolSettings, PedagogicalCriteria, CriteriaHistoryLog } from './types';
+import { Class, Student, Grade, SchoolSettings, PedagogicalCriteria, CriteriaHistoryLog, AngolanEducationSubsystem } from './types';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { RecursoView } from './RecursoView';
@@ -44,24 +44,30 @@ interface PedagogicalCriteriaViewProps {
   ) => number;
   schoolSettings?: SchoolSettings;
   currentSchoolId?: string;
+  schoolSubsystems?: AngolanEducationSubsystem[];
   currentUser: any;
   showToast: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   onAuditLog?: (action: string, details: string) => void;
 }
 
 const SUBSYSTEMS = [
+  'Educação Pré-Escolar',
   'Ensino Geral',
   'Ensino Secundário Técnico-Profissional',
   'Formação de Professores',
-  'Educação de Adultos (EJA)'
+  'Educação de Adultos (EJA)',
+  'Ensino Superior'
 ] as const;
 
 const EDUCATION_LEVELS = [
+  'Educação Pré-Escolar',
   'Ensino Primário',
   'Iº Ciclo do Ensino Secundário',
   'IIº Ciclo do Ensino Secundário',
   'Ensino Técnico-Profissional',
-  'Educação de Adultos (EJA)'
+  'Formação de Professores',
+  'Educação de Adultos (EJA)',
+  'Ensino Superior'
 ] as const;
 
 const COURSES = [
@@ -164,6 +170,7 @@ export function PedagogicalCriteriaView({
   getGrade,
   schoolSettings,
   currentSchoolId = 's1',
+  schoolSubsystems,
   currentUser,
   showToast,
   onAuditLog
@@ -171,10 +178,22 @@ export function PedagogicalCriteriaView({
   const isManager = currentUser?.role === 'Administrador' || currentUser?.role === 'Super-Administrador' || currentUser?.role === 'Secretário' || !currentUser?.role;
   const targetSchoolId = (!currentSchoolId || currentSchoolId === 'all') ? (currentUser?.schoolId || 's1') : currentSchoolId;
 
+  const availableSubsystems = useMemo(() => {
+    if (!schoolSubsystems || schoolSubsystems.length === 0) return [...SUBSYSTEMS];
+    const mapped = schoolSubsystems.map(s => (s === 'Educação de Adultos' ? 'Educação de Adultos (EJA)' : s)) as typeof SUBSYSTEMS[number][];
+    return SUBSYSTEMS.filter(s => mapped.includes(s));
+  }, [schoolSubsystems]);
+
   // State: Context Selection
-  const [subsystem, setSubsystem] = useState<'Ensino Geral' | 'Ensino Secundário Técnico-Profissional' | 'Formação de Professores' | 'Educação de Adultos (EJA)'>('Ensino Geral');
-  const [educationLevel, setEducationLevel] = useState<'Ensino Primário' | 'Iº Ciclo do Ensino Secundário' | 'IIº Ciclo do Ensino Secundário' | 'Ensino Técnico-Profissional' | 'Educação de Adultos (EJA)'>('Iº Ciclo do Ensino Secundário');
+  const [subsystem, setSubsystem] = useState<PedagogicalCriteria['subsystem']>(() => availableSubsystems[0] || 'Ensino Geral');
+  const [educationLevel, setEducationLevel] = useState<PedagogicalCriteria['educationLevel']>('Iº Ciclo do Ensino Secundário');
   const [levelOrClass, setLevelOrClass] = useState<string>('Todas as Classes do Nível');
+
+  useEffect(() => {
+    if (availableSubsystems.length > 0 && !availableSubsystems.includes(subsystem as any)) {
+      setSubsystem(availableSubsystems[0]);
+    }
+  }, [availableSubsystems, subsystem]);
   const [course, setCourse] = useState<string>('Geral');
   const [academicYear, setAcademicYear] = useState<string>(schoolSettings?.anoLectivo || '2024/2025');
   const [evaluationPeriod, setEvaluationPeriod] = useState<'Anual / Final' | '1º Trimestre' | '2º Trimestre' | '3º Trimestre' | 'Exames'>('Anual / Final');
@@ -642,7 +661,7 @@ export function PedagogicalCriteriaView({
                 onChange={(e) => setSubsystem(e.target.value as any)}
                 className="w-full px-3 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold text-neutral-800 outline-none focus:border-blue-500 disabled:opacity-75"
               >
-                {SUBSYSTEMS.map(s => (
+                {availableSubsystems.map(s => (
                   <option key={s} value={s}>{s}</option>
                 ))}
               </select>

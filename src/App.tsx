@@ -102,10 +102,10 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
-import { Student, Class, Teacher, Payment, Grade, CertificateTemplate, TeacherAssignment, SystemUser, Expense, School, Announcement, AuditLog, AbsenceRecord } from './types';
+import { Student, Class, Teacher, Payment, Grade, CertificateTemplate, TeacherAssignment, SystemUser, Expense, School, Announcement, AuditLog, AbsenceRecord, AngolanEducationSubsystem } from './types';
 import { authService } from './auth';
 import { pushItemToSupabase, pushItemToSupabaseWithRetry, validateAndCleanSyncQueue, pullFromSupabase, SUPABASE_SQL_SCHEMA, testConnection, clearAllSupabaseData, performFullBackup, SUPABASE_URL, supabase, sendStudentEnrollmentToBackend, sendBulkStudentsToBackend, sendGradesToBackend, fetchAbsencesFromSupabase, upsertAbsenceToSupabase, deleteAbsenceFromSupabase } from './supabase';
-import { INITIAL_STUDENTS, INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_PAYMENTS, MONTHS, INITIAL_USERS, INITIAL_EXPENSES, INITIAL_SCHOOLS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK } from './constants';
+import { INITIAL_STUDENTS, INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_PAYMENTS, MONTHS, INITIAL_USERS, INITIAL_EXPENSES, INITIAL_SCHOOLS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK, getLevelsForSubsystems, getCoursesForSubsystems } from './constants';
 
 // Utility for tailwind classes
 function cn(...inputs: ClassValue[]) {
@@ -114,7 +114,7 @@ function cn(...inputs: ClassValue[]) {
 
 type View = 'dashboard' | 'students' | 'academic' | 'performance' | 'attendance' | 'finance' | 'teachers' | 'classes' | 'lists' | 'mini-pautas' | 'pauta-final' | 'boletim' | 'certificates' | 'settings' | 'users' | 'backup' | 'schools' | 'profile' | 'announcements' | 'calendar' | 'archive' | 'exams' | 'transfers' | 'audit' | 'pedagogical-criteria';
 
-const LEVELS = ['Todos', 'Iniciação', '1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe', '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe', 'Etapa 1', 'Etapa 2', 'Etapa 3', 'Módulo 1', 'Módulo 2', 'Módulo 3', 'EJA'];
+const LEVELS = ['Todos', 'Iniciação', '1ª Classe', '2ª Classe', '3ª Classe', '4ª Classe', '5ª Classe', '6ª Classe', '7ª Classe', '8ª Classe', '9ª Classe', '10ª Classe', '11ª Classe', '12ª Classe', '13ª Classe', 'Etapa 1', 'Etapa 2', 'Etapa 3', 'Módulo 1', 'Módulo 2', 'Módulo 3', 'EJA', '1º Ano', '2º Ano', '3º Ano', '4º Ano', '5º Ano'];
 
 const getSubjectsByLevel = (level: string, course?: string) => {
   if (level.match(/^[1-4]ª Classe/)) {
@@ -156,7 +156,7 @@ const getSubjectsByLevel = (level: string, course?: string) => {
       'Educação Laboral'
     ];
   }
-  if (level.match(/^(10ª|11ª|12ª) Classe/)) {
+  if (level.match(/^(10ª|11ª|12ª|13ª) Classe/)) {
     const commonCore = [
       'Língua Portuguesa', 
       'Língua Estrangeira (Inglês)', 
@@ -175,12 +175,33 @@ const getSubjectsByLevel = (level: string, course?: string) => {
     if (course === 'Ciências Sociais') {
       return [...commonCore, 'Psicologia', 'Sociologia', 'Geografia', 'História'];
     }
+    if (course === 'Informática de Gestão') {
+      return [...commonCore, 'Programação', 'Redes de Computadores', 'Sistemas de Informação', 'Gestão e Contabilidade'];
+    }
+    if (course === 'Contabilidade e Gestão') {
+      return [...commonCore, 'Contabilidade Geral', 'Fiscalidade', 'Economia', 'Gestão Empresarial'];
+    }
+    if (course === 'Electricidade' || course === 'Mecânica' || course === 'Construção Civil') {
+      return [...commonCore, 'Física Aplicada', 'Desenho Técnico', 'Tecnologia da Especialidade', 'Oficina / Prática Laboratorial'];
+    }
+    if (course === 'Enfermagem') {
+      return [...commonCore, 'Anatomia e Fisiologia', 'Saúde Pública', 'Fundamentos de Enfermagem', 'Farmacologia'];
+    }
+    if (course === 'Agronomia') {
+      return [...commonCore, 'Biologia', 'Química', 'Agronomia Geral', 'Zootecnia'];
+    }
+    if (course === 'Magistério Primário' || course === 'Educação de Infância' || course === 'Ensino Especial') {
+      return [...commonCore, 'Pedagogia Geral', 'Psicologia do Desenvolvimento', 'Didáctica Geral', 'Prática Pedagógica'];
+    }
     
     // Default or Geral
     return [
       ...commonCore,
       'Física', 'Química', 'Biologia', 'Geologia', 'História', 'Geografia', 'Psicologia', 'Economia', 'Introdução ao Direito'
     ];
+  }
+  if (level.match(/^[1-5]º Ano/)) {
+    return ['Metodologia de Investigação', 'Disciplina Nuclear I', 'Disciplina Nuclear II', 'Seminário / Projecto'];
   }
   if (level === 'Iniciação' || level.toLowerCase().includes('inicia')) {
     return [
@@ -3364,6 +3385,15 @@ export default function App() {
                     });
 
                     if (newClassesToAdd.length > 0) {
+                      const targetSchoolObj = schools.find(sc => sc.id === targetSchoolId);
+                      const currentSchoolClassCount = classes.filter(c => (c.schoolId || 's1') === targetSchoolId).length;
+                      if (targetSchoolObj?.maxClasses && targetSchoolObj.maxClasses > 0 && currentSchoolClassCount + newClassesToAdd.length > targetSchoolObj.maxClasses) {
+                        showToast(
+                          `Limite de turmas atingido: a escola "${targetSchoolObj.name}" permite no máximo ${targetSchoolObj.maxClasses} turma(s) (actuais: ${currentSchoolClassCount}, novas na planilha: ${newClassesToAdd.length}).`,
+                          'error'
+                        );
+                        return false;
+                      }
                       setClasses(prev => [...prev, ...newClassesToAdd]);
                       newClassesToAdd.forEach(cls => {
                         queueSyncAction('CRIAR_TURMA', `Turma "${cls.name}" criada automaticamente durante importação`, cls);
@@ -3474,6 +3504,15 @@ export default function App() {
                     const targetSchoolId = currentUser?.role !== 'Super-Administrador'
                       ? (currentUser?.schoolId || resolvedActiveSchoolId || c.schoolId || schools[0]?.id || 's1')
                       : (c.schoolId || resolvedActiveSchoolId || schools[0]?.id || 's1');
+                    const targetSchoolObj = schools.find(s => s.id === targetSchoolId);
+                    const currentSchoolClassCount = classes.filter(item => (item.schoolId || 's1') === targetSchoolId).length;
+                    if (targetSchoolObj?.maxClasses && targetSchoolObj.maxClasses > 0 && currentSchoolClassCount >= targetSchoolObj.maxClasses) {
+                      showToast(
+                        `Limite de turmas atingido: a escola "${targetSchoolObj.name}" permite no máximo ${targetSchoolObj.maxClasses} turma(s) definidas pelo Super-Administrador.`,
+                        'error'
+                      );
+                      return;
+                    }
                     const generatedId = c.id && c.id.trim() !== '' ? c.id : `c_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
                     const newClass: Class = {
                       ...c,
@@ -3503,6 +3542,8 @@ export default function App() {
                   currentUser={currentUser}
                   onExportPDF={exportClassStudentListPDF}
                   schoolName={schools.find(s => s.id === currentSchoolId)?.name}
+                  maxClasses={currentSchool?.maxClasses}
+                  schoolSubsystems={currentSchool?.subsystems}
                 />
               )}
               {activeView === 'lists' && (
@@ -3607,6 +3648,7 @@ export default function App() {
               {activeView === 'schools' && (
                 <SchoolsView 
                   schools={schools}
+                  classes={classes}
                   onAddSchool={handleAddSchool}
                   onUpdateSchool={handleUpdateSchool}
                   onDeleteSchool={handleDeleteSchool}
@@ -3726,6 +3768,7 @@ export default function App() {
                   getGrade={getGrade}
                   schoolSettings={schoolSettings}
                   currentSchoolId={currentSchoolId !== 'all' ? currentSchoolId : (currentUser?.schoolId || schools[0]?.id || 's1')}
+                  schoolSubsystems={currentSchool?.subsystems}
                   currentUser={currentUser}
                   showToast={showToast}
                   onAuditLog={(action, details) => logAuditEvent(action, details)}
@@ -10837,7 +10880,9 @@ function ClassesView({
   schoolSettings,
   setSchoolSettings,
   onExportPDF,
-  currentUser
+  currentUser,
+  maxClasses,
+  schoolSubsystems
 }: { 
   classes: Class[], 
   onAddClass?: (c: Class) => void,
@@ -10850,24 +10895,40 @@ function ClassesView({
   setSchoolSettings: (s: SchoolSettings) => void,
   onExportPDF?: (cls: Class, paperSize?: 'A4' | 'A3' | 'A5') => void,
   currentUser: any,
-  schoolName?: string
+  schoolName?: string,
+  maxClasses?: number,
+  schoolSubsystems?: AngolanEducationSubsystem[]
 } ) {
+  const subsystemLevels = useMemo(() => {
+    if (schoolSubsystems && schoolSubsystems.length > 0) {
+      const fromSubsystems = getLevelsForSubsystems(schoolSubsystems);
+      const existingClassLevels = classes.map(c => c.level).filter(l => l && !fromSubsystems.includes(l));
+      return Array.from(new Set([...fromSubsystems, ...existingClassLevels]));
+    }
+    return schoolSettings.customLevels || LEVELS.filter(l => l !== 'Todos');
+  }, [schoolSubsystems, schoolSettings.customLevels, classes]);
+
+  const subsystemCourses = useMemo(() => getCoursesForSubsystems(schoolSubsystems), [schoolSubsystems]);
+
   const [isAdding, setIsAdding] = useState(false);
   const [editingClass, setEditingClass] = useState<Class | null>(null);
   const [levelFilter, setLevelFilter] = useState<string>('Todos');
   const [viewingClassList, setViewingClassList] = useState<Class | null>(null);
-  const [selectedLevel, setSelectedLevel] = useState<string>('1ª Classe');
+  const [selectedLevel, setSelectedLevel] = useState<string>(() => subsystemLevels[0] || '1ª Classe');
   const [subjectsText, setSubjectsText] = useState<string>('');
+
+  const isClassLimitReached = typeof maxClasses === 'number' && maxClasses > 0 && classes.length >= maxClasses;
 
   useEffect(() => {
     if (editingClass) {
       setSelectedLevel(editingClass.level);
       setSubjectsText(editingClass.subjects ? editingClass.subjects.join('\n') : getSubjectsByLevel(editingClass.level, editingClass.course).join('\n'));
     } else {
-      setSelectedLevel('1ª Classe');
-      setSubjectsText(getSubjectsByLevel('1ª Classe').join('\n'));
+      const defaultLvl = subsystemLevels[0] || '1ª Classe';
+      setSelectedLevel(defaultLvl);
+      setSubjectsText(getSubjectsByLevel(defaultLvl).join('\n'));
     }
-  }, [editingClass]);
+  }, [editingClass, subsystemLevels]);
 
   useEffect(() => {
     if (!editingClass && selectedLevel) {
@@ -10875,7 +10936,7 @@ function ClassesView({
     }
   }, [selectedLevel, editingClass]);
 
-  const levels = ['Todos', ...(schoolSettings.customLevels || LEVELS.filter(l => l !== 'Todos'))];
+  const levels = ['Todos', ...subsystemLevels];
 
   const filteredClasses = levelFilter === 'Todos' 
     ? classes 
@@ -10994,6 +11055,25 @@ function ClassesView({
         </table>
       </div>
 
+      {(maxClasses || (schoolSubsystems && schoolSubsystems.length > 0)) && (
+        <div className="bg-white px-5 py-3.5 rounded-2xl border border-neutral-200 shadow-sm flex flex-wrap items-center justify-between gap-3 no-print">
+          {schoolSubsystems && schoolSubsystems.length > 0 && (
+            <div className="flex items-center gap-2 text-xs text-neutral-600">
+              <span className="font-black uppercase tracking-wider text-neutral-400 text-[10px]">Subsistemas Activos:</span>
+              <span className="font-bold text-neutral-800">{schoolSubsystems.join(' · ')}</span>
+            </div>
+          )}
+          {typeof maxClasses === 'number' && maxClasses > 0 && (
+            <div className={cn(
+              "text-xs font-black tabular-nums ml-auto",
+              isClassLimitReached ? "text-rose-600" : "text-emerald-700"
+            )}>
+              Turmas Criadas: {classes.length} / {maxClasses} {isClassLimitReached ? '(Limite atingido)' : ''}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 no-print">
         <div className="flex flex-wrap gap-1.5 p-1.5 bg-neutral-100 rounded-[24px] w-fit border border-neutral-200/50">
           {levels.map((lvl) => (
@@ -11037,14 +11117,24 @@ function ClassesView({
           {onAddClass && (
             <button 
               onClick={() => {
+                if (isClassLimitReached) {
+                  onAddClass({ id: '', name: '', level: '', shift: 'Manhã', room: '', capacity: 0 });
+                  return;
+                }
                 setEditingClass(null);
                 setIsAdding(true);
               }}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white px-8 py-3.5 rounded-2xl flex items-center justify-center gap-2 font-black transition-all shadow-lg shadow-emerald-100 active:scale-95"
+              className={cn(
+                "px-8 py-3.5 rounded-2xl flex items-center justify-center gap-2 font-black transition-all shadow-lg active:scale-95",
+                isClassLimitReached
+                  ? "bg-rose-100 text-rose-700 border border-rose-200 shadow-none cursor-not-allowed"
+                  : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-emerald-100"
+              )}
               style={{ display: currentUser?.role === 'Professor' ? 'none' : 'flex' }}
+              title={isClassLimitReached ? `Limite máximo de ${maxClasses} turmas atingido` : undefined}
             >
               <Plus size={20} />
-              Nova Turma
+              {isClassLimitReached ? `Limite Atingido (${classes.length}/${maxClasses})` : 'Nova Turma'}
             </button>
           )}
         </div>
@@ -11060,7 +11150,7 @@ function ClassesView({
             <p className="text-sm text-neutral-500 max-w-md mx-auto">
               Não existem turmas cadastradas para o filtro selecionado. Como administrador, pode criar novas turmas imediatamente com sincronização na nuvem.
             </p>
-            {onAddClass && (
+            {onAddClass && !isClassLimitReached && (
               <button 
                 onClick={() => {
                   setEditingClass(null);
@@ -11206,18 +11296,17 @@ function ClassesView({
                     {levels.filter(l => l !== 'Todos').map(l => <option key={l} value={l}>{l}</option>)}
                   </select>
                 </div>
-                {selectedLevel.match(/^(10ª|11ª|12ª) Classe/) && (
+                {selectedLevel.match(/^(10ª|11ª|12ª|13ª) Classe|^[1-5]º Ano/) && (
                   <div className="space-y-2">
                     <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest ml-1">Curso / Área</label>
                     <select 
                       name="course" 
-                      defaultValue={editingClass?.course || 'Geral'} 
+                      defaultValue={editingClass?.course || subsystemCourses[0] || 'Geral'} 
                       className="w-full p-4 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all appearance-none"
                     >
-                      <option value="Geral">Ensino Geral</option>
-                      <option value="Ciências Físicas e Biológicas">Ciências Físicas e Biológicas</option>
-                      <option value="Ciências Jurídicas e Económicas">Ciências Jurídicas e Económicas</option>
-                      <option value="Ciências Sociais">Ciências Sociais</option>
+                      {Array.from(new Set([...subsystemCourses, ...(editingClass?.course ? [editingClass.course] : [])])).map(c => (
+                        <option key={c} value={c}>{c === 'Geral' ? 'Ensino Geral' : c}</option>
+                      ))}
                     </select>
                   </div>
                 )}

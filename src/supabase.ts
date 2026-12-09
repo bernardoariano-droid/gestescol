@@ -666,23 +666,39 @@ export async function pullFromSupabase() {
     }
 
     return {
-      schools: escolas.map((s: any) => ({
-        id: s.id,
-        name: s.name,
-        nif: s.nif,
-        address: s.address,
-        phone: s.phone,
-        email: s.email,
-        directorName: s.director_name,
-        subdirectorName: s.subdirector_name,
-        status: s.status,
-        republica: s.republica,
-        governoProvincia: s.governo_provincia,
-        administracaoMunicipal: s.administracao_municipal,
-        direccaoMunicipal: s.direccao_municipal,
-        anoLectivo: s.ano_lectivo,
-        subscription: s.subscription
-      })),
+      schools: escolas.map((s: any) => {
+        const rawSub = s.subscription && typeof s.subscription === 'object' ? s.subscription : null;
+        const maxClassesVal = s.max_classes ?? rawSub?.maxClasses;
+        const subsystemsVal = Array.isArray(s.subsystems)
+          ? s.subsystems
+          : Array.isArray(rawSub?.subsystems)
+            ? rawSub.subsystems
+            : undefined;
+        return {
+          id: s.id,
+          name: s.name,
+          nif: s.nif,
+          address: s.address,
+          phone: s.phone,
+          email: s.email,
+          directorName: s.director_name,
+          subdirectorName: s.subdirector_name,
+          status: s.status,
+          republica: s.republica,
+          governoProvincia: s.governo_provincia,
+          administracaoMunicipal: s.administracao_municipal,
+          direccaoMunicipal: s.direccao_municipal,
+          anoLectivo: s.ano_lectivo,
+          maxClasses: typeof maxClassesVal === 'number' && maxClassesVal > 0 ? maxClassesVal : undefined,
+          subsystems: subsystemsVal,
+          subscription: rawSub ? {
+            plan: rawSub.plan || 'Mensal',
+            status: rawSub.status || 'Activa',
+            startDate: rawSub.startDate || '',
+            endDate: rawSub.endDate || ''
+          } : undefined
+        };
+      }),
       classes: turmas.map((c: any) => ({
         id: c.id,
         name: c.name,
@@ -1239,6 +1255,18 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
     }
     case 'CRIAR_ESCOLA':
     case 'ACTUALIZAR_ESCOLA': {
+      const mergedSubscription = (data.subscription || data.maxClasses || (Array.isArray(data.subsystems) && data.subsystems.length > 0))
+        ? {
+            ...(data.subscription || {
+              plan: 'Mensal',
+              status: 'Activa',
+              startDate: new Date().toISOString().split('T')[0],
+              endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+            }),
+            maxClasses: typeof data.maxClasses === 'number' && data.maxClasses > 0 ? data.maxClasses : null,
+            subsystems: Array.isArray(data.subsystems) && data.subsystems.length > 0 ? data.subsystems : null
+          }
+        : null;
       const payload = {
         id: data.id,
         name: data.name,
@@ -1254,7 +1282,7 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
         administracao_municipal: data.administracaoMunicipal || null,
         direccao_municipal: data.direccaoMunicipal || null,
         ano_lectivo: data.anoLectivo || null,
-        subscription: data.subscription || null
+        subscription: mergedSubscription
       };
       const { error } = await supabase.from('escolas').upsert(payload);
       if (error) throw error;
