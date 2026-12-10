@@ -106,6 +106,17 @@ import { Student, Class, Teacher, Payment, Grade, CertificateTemplate, TeacherAs
 import { authService } from './auth';
 import { pushItemToSupabase, pushItemToSupabaseWithRetry, validateAndCleanSyncQueue, pullFromSupabase, SUPABASE_SQL_SCHEMA, testConnection, clearAllSupabaseData, performFullBackup, SUPABASE_URL, supabase, sendStudentEnrollmentToBackend, sendBulkStudentsToBackend, sendGradesToBackend, fetchAbsencesFromSupabase, upsertAbsenceToSupabase, deleteAbsenceFromSupabase } from './supabase';
 import { INITIAL_STUDENTS, INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_PAYMENTS, MONTHS, INITIAL_USERS, INITIAL_EXPENSES, INITIAL_SCHOOLS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK, ANGOLA_EDUCATION_SUBSYSTEMS, getLevelsForSubsystems, getCoursesForSubsystems, inferClassSubsystem } from './constants';
+import {
+  formatDatePT,
+  formatLongDatePT,
+  gradeToWordsPT,
+  computeStudentAttendanceSummary,
+  generateBoletinsA4PDF,
+  generateCertificatesA4PDF,
+  BoletimPdfEntry,
+  CertificatePdfEntry,
+  CertificatePdfRow,
+} from './a4Documents';
 
 // Utility for tailwind classes
 function cn(...inputs: ClassValue[]) {
@@ -3603,6 +3614,8 @@ export default function App() {
                   schoolSettings={schoolSettings}
                   setSchoolSettings={setSchoolSettings}
                   currentUser={currentUser}
+                  absences={filteredAbsences}
+                  showToast={showToast}
                 />
               )}
               {activeView === 'certificates' && (
@@ -3620,6 +3633,8 @@ export default function App() {
                   initialTab={certInitData.tab}
                   initialBulkIds={certInitData.bulkIds}
                   getGrade={getGrade}
+                  showToast={showToast}
+                  schoolSubsystems={currentSchool?.subsystems}
                 />
               )}
               {activeView === 'users' && (
@@ -13020,283 +13035,553 @@ function PautaFinalView({ classes, students, grades, getGrade, schoolSettings, s
   );
 }
 
-function BoletimView({ students, classes, grades, getGrade, schoolSettings, setSchoolSettings, currentUser }: { 
+function BoletimView({ students, classes, grades, getGrade, schoolSettings, setSchoolSettings, currentUser, absences, showToast }: { 
   students: Student[],
   classes: Class[],
   grades: Grade[],
-  getGrade: (studentId: string, subjectId: string, period: string, type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3') => number,
+  getGrade: (studentId: string, subjectId: string, period: string, type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3' | 'Exame' | 'REC') => number,
   schoolSettings: SchoolSettings,
   setSchoolSettings: (s: SchoolSettings) => void,
-  currentUser?: SystemUser | null
+  currentUser?: SystemUser | null,
+  absences?: AbsenceRecord[],
+  showToast?: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void
 }) {
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
     if (currentUser?.role === 'Aluno' && students.length > 0) {
       const s = students.find(x => x.id === currentUser.studentId || x.name === currentUser.name);
       return s ? s.id : students[0].id;
     }
-    return currentUser?.role === 'Aluno' && students.length > 0 ? students[0].id : '';
+    return '';
   });
+  const [viewMode, setViewMode] = useState<'single' | 'class'>('single');
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
+  const [classFilter, setClassFilter] = useState<string>('Todas');
   const [searchTerm, setSearchTerm] = useState('');
+  const [behavior, setBehavior] = useState<string>('Bom');
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
 
-  const filteredStudents = students.filter(s => 
-    s.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    s.bi.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const availableSubsystems = useMemo(() => {
+    const set = new Set<string>();
+    classes.forEach((c) => set.add(inferClassSubsystem(c)));
+    return Array.from(set);
+  }, [classes]);
 
-  const selectedStudent = students.find(s => s.id === selectedStudentId);
-  const selectedClass = classes.find(c => c.id === selectedStudent?.classId);
-  const subjects = getSubjectsForClass(selectedClass);
+  const filteredClassesList = useMemo(() => {
+    if (subsystemFilter === 'Todos') return classes;
+    return classes.filter((c) => inferClassSubsystem(c) === subsystemFilter);
+  }, [classes, subsystemFilter]);
+
+  const filteredStudents = useMemo(() => {
+    return students.filter((s) => {
+      const sClass = classes.find((c) => c.id === s.classId);
+      if (subsystemFilter !== 'Todos') {
+        if (!sClass || inferClassSubsystem(sClass) !== subsystemFilter) return false;
+      }
+      if (classFilter !== 'Todas' && s.classId !== classFilter) return false;
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase();
+        if (!s.name.toLowerCase().includes(q) && !(s.bi || '').toLowerCase().includes(q)) return false;
+      }
+      return true;
+    }).sort((a, b) => a.name.localeCompare(b.name));
+  }, [students, classes, subsystemFilter, classFilter, searchTerm]);
+
+  const buildBoletimEntry = useCallback((student: Student): BoletimPdfEntry => {
+    const sClass = classes.find((c) => c.id === student.classId);
+    const level = sClass?.level || '';
+    const subsystem = sClass ? inferClassSubsystem(sClass) : 'Ensino Geral';
+    const subjects = getSubjectsForClass(sClass);
+    const isExam = isExamClass(level);
+    const { threshold, max: maxScale } = getGradeScale(level);
+
+    const rows = subjects.map((subject) => {
+      const mt1 = calculateMT(student.id, subject, '1º Trimestre', getGrade, level);
+      const mt2 = calculateMT(student.id, subject, '2º Trimestre', getGrade, level);
+      const mt3 = calculateMT(student.id, subject, '3º Trimestre', getGrade, level);
+      const exame = isExam
+        ? (getGrade(student.id, subject, 'Exame', 'Exame') || getGrade(student.id, subject, 'Exame', 'NPT') || 0)
+        : 0;
+      const rec = isExam
+        ? (getGrade(student.id, subject, 'Recurso', 'REC') || getGrade(student.id, subject, 'Recurso', 'Exame') || getGrade(student.id, subject, 'Exame', 'REC') || 0)
+        : 0;
+      const mfd = calculateAnnual(student.id, subject, getGrade, level);
+      const status = mfd >= threshold ? 'Apto' : 'N/Apto';
+      return { subject, mt1, mt2, mt3, exame, rec, mfd, status };
+    });
+
+    const mfdGlobal = rows.length > 0 ? rows.reduce((acc, r) => acc + r.mfd, 0) / rows.length : 0;
+    const passedCount = rows.filter((r) => r.mfd >= threshold).length;
+    const finalResult = student.enrollmentStatus === 'Desistente'
+      ? 'Desistente'
+      : student.enrollmentStatus === 'Transferido'
+      ? 'Transferido'
+      : mfdGlobal >= threshold
+      ? 'Apto (Aprovado)'
+      : 'N/Apto (Reprovado)';
+
+    const att = computeStudentAttendanceSummary(student.id, absences);
+
+    return {
+      student,
+      sClass,
+      subsystem,
+      isExam,
+      threshold,
+      maxScale,
+      rows,
+      mfdGlobal,
+      passedCount,
+      finalResult,
+      attendanceLabel: att.label,
+      attendanceDetail: att.detail,
+      behavior,
+    };
+  }, [classes, getGrade, absences, behavior]);
+
+  const targetStudents = useMemo(() => {
+    if (viewMode === 'class' && classFilter !== 'Todas') {
+      return filteredStudents;
+    }
+    const found = students.find((s) => s.id === selectedStudentId);
+    return found ? [found] : [];
+  }, [viewMode, classFilter, filteredStudents, students, selectedStudentId]);
+
+  const activeEntries = useMemo(() => targetStudents.map(buildBoletimEntry), [targetStudents, buildBoletimEntry]);
 
   const handleExportExcel = () => {
-    if (!selectedStudent || !selectedClass) return;
-    
-    const data = subjects.map(subject => {
-      const m1 = calculateMT(selectedStudent.id, subject, '1º Trimestre', getGrade, selectedClass?.level);
-      const m2 = calculateMT(selectedStudent.id, subject, '2º Trimestre', getGrade, selectedClass?.level);
-      const m3 = calculateMT(selectedStudent.id, subject, '3º Trimestre', getGrade, selectedClass?.level);
-      const mfd = calculateAnnual(selectedStudent.id, subject, getGrade, selectedClass?.level);
-      
-      return {
-        'Disciplina': subject,
-        'MT1': formatGrade(m1),
-        'MT2': formatGrade(m2),
-        'MT3': formatGrade(m3),
-        'MFD': formatGrade(mfd),
-        'Observação': mfd >= getGradeScale(selectedClass?.level || '').threshold ? 'Apto' : 'N/Apto'
+    const primary = activeEntries[0];
+    if (!primary) return;
+
+    const data = primary.rows.map((r, idx) => {
+      const base: Record<string, string | number> = {
+        'Nº': idx + 1,
+        'Disciplina': r.subject,
+        '1º Trimestre': r.mt1,
+        '2º Trimestre': r.mt2,
+        '3º Trimestre': r.mt3,
       };
+      if (primary.isExam) {
+        base['Exame'] = r.exame && r.exame > 0 ? r.exame : '-';
+        base['REC'] = r.rec && r.rec > 0 ? r.rec : '-';
+      }
+      base['MFD'] = r.mfd;
+      base['Observação'] = r.status;
+      return base;
     });
 
     const worksheet = XLSX.utils.json_to_sheet(data);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Boletim');
-    XLSX.writeFile(workbook, `Boletim_${selectedStudent.name.replace(/ /g, '_')}.xlsx`);
+    XLSX.writeFile(workbook, `Boletim_${primary.student.name.replace(/ /g, '_')}.xlsx`);
+  };
+
+  const handleDownloadA4Pdf = async () => {
+    if (activeEntries.length === 0) return;
+    setIsExportingPdf(true);
+    try {
+      const insignia = await loadAngolaInsignia(schoolSettings?.logoBase64);
+      const clsName = classFilter !== 'Todas'
+        ? (classes.find((c) => c.id === classFilter)?.name || 'Turma').replace(/\s+/g, '_')
+        : activeEntries[0].student.name.replace(/\s+/g, '_');
+      const filename = viewMode === 'class'
+        ? `Boletins_A4_${clsName}.pdf`
+        : `Boletim_A4_${activeEntries[0].student.name.replace(/\s+/g, '_')}.pdf`;
+      generateBoletinsA4PDF(activeEntries, schoolSettings, insignia, filename);
+      showToast?.('Boletim em folha branca A4 exportado em PDF com sucesso!', 'success');
+    } catch (err) {
+      console.error(err);
+      showToast?.('Erro ao gerar o PDF do boletim A4.', 'error');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const renderBoletimSheet = (entry: BoletimPdfEntry, idx: number) => {
+    const { student, sClass, subsystem, isExam, threshold, maxScale, rows, mfdGlobal, passedCount, finalResult, attendanceLabel, attendanceDetail } = entry;
+    const isApproved = mfdGlobal >= threshold && student.enrollmentStatus !== 'Desistente' && student.enrollmentStatus !== 'Transferido';
+
+    return (
+      <div
+        key={student.id}
+        className={cn(
+          'a4-white-sheet bg-white text-neutral-900 border border-neutral-300 p-8 sm:p-10 flex flex-col justify-between',
+          idx < activeEntries.length - 1 ? 'a4-page-break mb-8 print:mb-0' : ''
+        )}
+      >
+        <div>
+          {/* Cabeçalho Institucional em Papel Branco */}
+          <div className="flex flex-col items-center text-center border-b-2 border-neutral-800 pb-4 mb-5">
+            <img
+              src={schoolSettings.logoBase64 || ANGOLA_INSIGNIA_URL}
+              alt="Insígnia da República de Angola"
+              className="w-14 h-14 object-contain mb-1.5"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = ANGOLA_INSIGNIA_FALLBACK;
+              }}
+            />
+            <p className="text-[11px] font-bold uppercase tracking-widest text-neutral-800">
+              {schoolSettings.republica || 'República de Angola'}
+            </p>
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-600">
+              {schoolSettings.direccaoMunicipal || 'Ministério da Educação'}
+            </p>
+            <h2 className="text-base font-black uppercase tracking-wide text-neutral-900 mt-0.5">
+              {schoolSettings.nomeEscola || 'Instituição de Ensino'}
+            </h2>
+            <div className="mt-2.5 px-5 py-1 border border-neutral-800 bg-neutral-50">
+              <span className="text-xs font-black uppercase tracking-widest text-neutral-900">
+                Boletim de Notas Individual • Ano Lectivo {schoolSettings.anoLectivo}
+              </span>
+            </div>
+          </div>
+
+          {/* Ficha Completa do Aluno */}
+          <div className="border border-neutral-300 bg-neutral-50 p-4 mb-5">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-neutral-200 pb-3 mb-3">
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-widest text-neutral-500">Nome Completo do Aluno</p>
+                <h3 className="text-lg font-black uppercase tracking-tight text-neutral-900">{student.name}</h3>
+              </div>
+              <div className="text-right">
+                <p className="text-[9px] font-bold uppercase tracking-widest text-neutral-500">Bilhete de Identidade (BI)</p>
+                <p className="text-sm font-black text-neutral-900 font-mono">{student.bi || 'N/D'}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-neutral-500">Turma / Sala</p>
+                <p className="font-bold text-neutral-900">{sClass?.name || 'N/D'} {sClass?.room ? `(Sala ${sClass.room})` : ''}</p>
+              </div>
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-neutral-500">Classe / Nível</p>
+                <p className="font-bold text-neutral-900">{sClass?.level || 'N/D'}</p>
+              </div>
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-neutral-500">Subsistema</p>
+                <p className="font-bold text-neutral-900">{subsystem}</p>
+              </div>
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-neutral-500">Período / Turno</p>
+                <p className="font-bold text-neutral-900">{sClass?.shift || 'N/D'}</p>
+              </div>
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-neutral-500">Data de Nascimento</p>
+                <p className="font-bold text-neutral-900">{formatDatePT(student.birthDate)}</p>
+              </div>
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-neutral-500">Género</p>
+                <p className="font-bold text-neutral-900">{student.gender === 'M' ? 'Masculino' : 'Feminino'}</p>
+              </div>
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-neutral-500">Encarregado</p>
+                <p className="font-bold text-neutral-900 truncate">{student.guardianName || 'N/D'}</p>
+              </div>
+              <div>
+                <p className="text-[9px] font-bold uppercase tracking-wider text-neutral-500">Contacto / Situação</p>
+                <p className="font-bold text-neutral-900">{student.guardianPhone || 'N/D'} • {student.enrollmentStatus}</p>
+              </div>
+            </div>
+            {sClass?.course && sClass.course !== 'Geral' && (
+              <div className="mt-2 pt-2 border-t border-neutral-200 text-xs">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-neutral-500 mr-2">Curso / Área:</span>
+                <span className="font-bold text-neutral-900">{sClass.course}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Tabela Oficial de Classificações */}
+          <div className="border border-neutral-400 mb-5 overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="bg-neutral-100 border-b border-neutral-400 text-[10px] font-black uppercase tracking-wider text-neutral-800">
+                  <th className="px-2.5 py-2.5 border-r border-neutral-300 text-center w-9">Nº</th>
+                  <th className="px-3 py-2.5 border-r border-neutral-300">Disciplina</th>
+                  <th className="px-2.5 py-2.5 border-r border-neutral-300 text-center">1º Trim</th>
+                  <th className="px-2.5 py-2.5 border-r border-neutral-300 text-center">2º Trim</th>
+                  <th className="px-2.5 py-2.5 border-r border-neutral-300 text-center">3º Trim</th>
+                  {isExam && (
+                    <>
+                      <th className="px-2.5 py-2.5 border-r border-neutral-300 text-center">Exame</th>
+                      <th className="px-2.5 py-2.5 border-r border-neutral-300 text-center">REC</th>
+                    </>
+                  )}
+                  <th className="px-2.5 py-2.5 border-r border-neutral-300 text-center bg-neutral-100">MFD</th>
+                  <th className="px-3 py-2.5 text-center">Situação</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r, rIdx) => (
+                  <tr key={`${r.subject}-${rIdx}`} className="border-b border-neutral-200 last:border-b-0 text-xs">
+                    <td className="px-2.5 py-2 border-r border-neutral-200 text-center font-semibold text-neutral-600">{rIdx + 1}</td>
+                    <td className="px-3 py-2 border-r border-neutral-200 font-bold text-neutral-900">{r.subject}</td>
+                    <td className={cn('px-2.5 py-2 border-r border-neutral-200 text-center font-bold', r.mt1 >= threshold ? 'text-neutral-900' : 'text-rose-700')}>
+                      {formatGrade(r.mt1)}
+                    </td>
+                    <td className={cn('px-2.5 py-2 border-r border-neutral-200 text-center font-bold', r.mt2 >= threshold ? 'text-neutral-900' : 'text-rose-700')}>
+                      {formatGrade(r.mt2)}
+                    </td>
+                    <td className={cn('px-2.5 py-2 border-r border-neutral-200 text-center font-bold', r.mt3 >= threshold ? 'text-neutral-900' : 'text-rose-700')}>
+                      {formatGrade(r.mt3)}
+                    </td>
+                    {isExam && (
+                      <>
+                        <td className={cn('px-2.5 py-2 border-r border-neutral-200 text-center font-bold', !r.exame || r.exame >= threshold ? 'text-neutral-900' : 'text-rose-700')}>
+                          {r.exame && r.exame > 0 ? formatGrade(r.exame) : '-'}
+                        </td>
+                        <td className={cn('px-2.5 py-2 border-r border-neutral-200 text-center font-bold', !r.rec || r.rec >= threshold ? 'text-neutral-900' : 'text-rose-700')}>
+                          {r.rec && r.rec > 0 ? formatGrade(r.rec) : '-'}
+                        </td>
+                      </>
+                    )}
+                    <td className={cn('px-2.5 py-2 border-r border-neutral-200 text-center font-black bg-neutral-50', r.mfd >= threshold ? 'text-neutral-900' : 'text-rose-700')}>
+                      {formatGrade(r.mfd)}
+                    </td>
+                    <td className={cn('px-3 py-2 text-center font-black uppercase text-[10px]', r.status === 'Apto' ? 'text-emerald-700' : 'text-rose-700')}>
+                      {r.status}
+                    </td>
+                  </tr>
+                ))}
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={isExam ? 9 : 7} className="px-4 py-6 text-center text-xs text-neutral-500">
+                      Nenhuma disciplina associada à turma deste aluno.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Quadro Resumo de Aproveitamento e Assiduidade */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
+            <div className="p-3 border border-neutral-300 bg-neutral-50">
+              <p className="text-[9px] font-bold uppercase tracking-widest text-neutral-500">Média Geral Anual</p>
+              <p className="text-lg font-black text-neutral-900 mt-0.5">{mfdGlobal.toFixed(1)} <span className="text-xs font-bold text-neutral-500">/ {maxScale}</span></p>
+              <p className="text-[10px] font-semibold text-neutral-600">{passedCount} de {rows.length} positivas</p>
+            </div>
+            <div className="p-3 border border-neutral-300 bg-neutral-50">
+              <p className="text-[9px] font-bold uppercase tracking-widest text-neutral-500">Resultado Final</p>
+              <p className={cn('text-sm font-black uppercase mt-1', isApproved ? 'text-emerald-700' : 'text-rose-700')}>
+                {finalResult}
+              </p>
+              <p className="text-[10px] font-semibold text-neutral-600">Mínimo: {threshold} val.</p>
+            </div>
+            <div className="p-3 border border-neutral-300 bg-neutral-50">
+              <p className="text-[9px] font-bold uppercase tracking-widest text-neutral-500">Assiduidade Real</p>
+              <p className="text-lg font-black text-neutral-900 mt-0.5">{attendanceLabel}</p>
+              <p className="text-[10px] font-semibold text-neutral-600">{attendanceDetail}</p>
+            </div>
+            <div className="p-3 border border-neutral-300 bg-neutral-50">
+              <p className="text-[9px] font-bold uppercase tracking-widest text-neutral-500">Comportamento</p>
+              <p className="text-lg font-black text-neutral-900 mt-0.5">{entry.behavior}</p>
+              <p className="text-[10px] font-semibold text-neutral-600">Conduta Escolar</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Rodapé e Assinaturas */}
+        <div className="pt-4 border-t border-neutral-300 text-xs">
+          <div className="flex justify-between items-center text-[10px] text-neutral-600 font-semibold mb-6">
+            <span>Escala de Avaliação: 0 a {maxScale} valores (Mínimo de aprovação: {threshold} val.)</span>
+            <span>Emitido em {formatLongDatePT(new Date())}</span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-6 text-center">
+            <div className="flex flex-col items-center">
+              <span className="font-bold text-neutral-900 uppercase text-[10px] tracking-wide">O Director de Turma / Professor</span>
+              <div className="w-full max-w-[170px] border-b border-neutral-500 mt-10"></div>
+              <span className="text-neutral-500 mt-1.5 text-[9px]">(Assinatura legível)</span>
+            </div>
+            <div className="flex flex-col items-center">
+              <span className="font-bold text-neutral-900 uppercase text-[10px] tracking-wide">O Subdirector Pedagógico</span>
+              <div className="w-full max-w-[170px] border-b border-neutral-500 mt-10"></div>
+              {schoolSettings.subdirectorName && (
+                <span className="font-bold text-neutral-900 uppercase mt-1.5 text-[10px]">{schoolSettings.subdirectorName}</span>
+              )}
+              <span className="text-neutral-500 text-[9px]">(Assinatura e carimbo)</span>
+            </div>
+            <div className="flex flex-col items-center">
+              <span className="font-bold text-neutral-900 uppercase text-[10px] tracking-wide">O Director da Escola</span>
+              <div className="w-full max-w-[170px] border-b border-neutral-500 mt-10"></div>
+              {schoolSettings.directorName && (
+                <span className="font-bold text-neutral-900 uppercase mt-1.5 text-[10px]">{schoolSettings.directorName}</span>
+              )}
+              <span className="text-neutral-500 text-[9px]">(Assinatura e carimbo)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   return (
-    <div className="space-y-8">
-      {!selectedStudentId ? (
-        <div className="bg-white p-6 sm:p-8 rounded-[32px] border border-neutral-200 shadow-sm max-w-2xl mx-auto">
+    <div className="space-y-6">
+      {activeEntries.length === 0 ? (
+        <div className="bg-white p-6 sm:p-8 rounded-[32px] border border-neutral-200 shadow-sm max-w-3xl mx-auto no-print">
           {currentUser?.role === 'Aluno' && students.length === 0 ? (
             <div className="text-center py-8">
               <p className="text-neutral-500 font-medium">Ainda não está associado a nenhum registo de aluno. Por favor, contacte a secretaria.</p>
             </div>
           ) : (
             <>
-              <h3 className="text-2xl font-black text-neutral-900 mb-6">Pesquisar Aluno</h3>
-              <div className="relative mb-8">
+              <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+                <div>
+                  <h3 className="text-2xl font-black text-neutral-900">Boletins em Folha Branca A4</h3>
+                  <p className="text-xs font-bold text-neutral-400 uppercase tracking-widest mt-1">
+                    Seleccione um aluno ou uma turma inteira para visualizar e imprimir em A4
+                  </p>
+                </div>
+                {classFilter !== 'Todas' && filteredStudents.length > 0 && currentUser?.role !== 'Aluno' && (
+                  <button
+                    onClick={() => {
+                      setViewMode('class');
+                    }}
+                    className="bg-neutral-900 text-white px-5 py-3 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 hover:bg-neutral-800 transition-all"
+                  >
+                    <Printer size={16} />
+                    Ver Turma em A4 ({filteredStudents.length})
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest block mb-1">Subsistema</label>
+                  <select
+                    value={subsystemFilter}
+                    onChange={(e) => {
+                      setSubsystemFilter(e.target.value);
+                      setClassFilter('Todas');
+                    }}
+                    className="w-full px-4 py-3 bg-neutral-50 border border-neutral-200 rounded-2xl text-xs font-bold outline-none focus:border-emerald-500"
+                  >
+                    <option value="Todos">Todos os Subsistemas</option>
+                    {availableSubsystems.map((sub) => (
+                      <option key={sub} value={sub}>{sub}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-widest block mb-1">Turma</label>
+                  <select
+                    value={classFilter}
+                    onChange={(e) => setClassFilter(e.target.value)}
+                    className="w-full px-4 py-3 bg-neutral-50 border border-neutral-200 rounded-2xl text-xs font-bold outline-none focus:border-emerald-500"
+                  >
+                    <option value="Todas">Todas as Turmas</option>
+                    {filteredClassesList.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name} • {c.level}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="relative mb-6">
                 <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400" size={20} />
-                <input 
-                  type="text" 
-                  placeholder="Nome ou BI do aluno..." 
+                <input
+                  type="text"
+                  placeholder="Pesquisar por nome ou BI do aluno..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-12 pr-4 py-4 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all"
+                  className="w-full pl-12 pr-4 py-3.5 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all"
                 />
               </div>
-              <div className="space-y-2 max-h-[400px] overflow-y-auto pr-2">
-                {filteredStudents.map(student => (
-                  <button 
-                    key={student.id}
-                    onClick={() => setSelectedStudentId(student.id)}
-                    className="w-full p-4 flex items-center justify-between bg-neutral-50 hover:bg-emerald-50 border border-neutral-100 rounded-2xl transition-all group"
-                  >
-                    <div className="text-left">
-                      <p className="text-sm font-black text-neutral-900 group-hover:text-emerald-700">{student.name}</p>
-                      <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest">{student.bi}</p>
-                    </div>
-                    <ChevronRight size={18} className="text-neutral-300 group-hover:text-emerald-600 group-hover:translate-x-1 transition-all" />
-                  </button>
-                ))}
+
+              <div className="space-y-2 max-h-[420px] overflow-y-auto pr-2">
+                {filteredStudents.map((student) => {
+                  const sCls = classes.find((c) => c.id === student.classId);
+                  return (
+                    <button
+                      key={student.id}
+                      onClick={() => {
+                        setViewMode('single');
+                        setSelectedStudentId(student.id);
+                      }}
+                      className="w-full p-4 flex items-center justify-between bg-neutral-50 hover:bg-emerald-50 border border-neutral-100 rounded-2xl transition-all group"
+                    >
+                      <div className="text-left">
+                        <p className="text-sm font-black text-neutral-900 group-hover:text-emerald-700">{student.name}</p>
+                        <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest">
+                          {student.bi} {sCls ? `• ${sCls.name} (${sCls.level})` : ''}
+                        </p>
+                      </div>
+                      <ChevronRight size={18} className="text-neutral-300 group-hover:text-emerald-600 group-hover:translate-x-1 transition-all" />
+                    </button>
+                  );
+                })}
+                {filteredStudents.length === 0 && (
+                  <p className="text-center py-8 text-xs font-bold text-neutral-400 uppercase tracking-widest">
+                    Nenhum aluno encontrado com os filtros aplicados.
+                  </p>
+                )}
               </div>
             </>
           )}
         </div>
       ) : (
-        <div className="space-y-8">
-          <div className="flex items-center justify-between">
-            {currentUser?.role !== 'Aluno' ? (
-              <button 
-                onClick={() => setSelectedStudentId('')}
-                className="flex items-center gap-2 text-neutral-500 font-bold hover:text-neutral-900 transition-colors"
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-neutral-200 shadow-sm no-print">
+            <div className="flex items-center gap-3">
+              {currentUser?.role !== 'Aluno' && (
+                <button
+                  onClick={() => {
+                    setSelectedStudentId('');
+                    setViewMode('single');
+                  }}
+                  className="flex items-center gap-2 text-neutral-600 font-bold hover:text-neutral-900 transition-colors px-3 py-2 rounded-xl hover:bg-neutral-100"
+                >
+                  <ChevronRight className="rotate-180" size={18} />
+                  Voltar à Pesquisa
+                </button>
+              )}
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-neutral-400">Comportamento:</span>
+                <select
+                  value={behavior}
+                  onChange={(e) => setBehavior(e.target.value)}
+                  className="px-3 py-1.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                >
+                  <option value="Muito Bom">Muito Bom</option>
+                  <option value="Bom">Bom</option>
+                  <option value="Suficiente">Suficiente</option>
+                  <option value="Regular">Regular</option>
+                  <option value="Insuficiente">Insuficiente</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {viewMode === 'single' && (
+                <button
+                  onClick={handleExportExcel}
+                  className="bg-emerald-50 text-emerald-700 px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 hover:bg-emerald-100 transition-all"
+                >
+                  <FileSpreadsheet size={16} />
+                  Excel
+                </button>
+              )}
+              <button
+                onClick={handleDownloadA4Pdf}
+                disabled={isExportingPdf}
+                className="bg-emerald-600 text-white px-5 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 hover:bg-emerald-700 transition-all shadow-sm disabled:opacity-50"
               >
-                <ChevronRight className="rotate-180" size={20} />
-                Voltar à Pesquisa
+                <FileDown size={16} />
+                {isExportingPdf ? 'A gerar PDF...' : `Baixar PDF (A4 Branco${activeEntries.length > 1 ? ` - ${activeEntries.length}` : ''})`}
               </button>
-            ) : (
-              <div />
-            )}
-            <div className="flex gap-3">
-              <button 
-                onClick={handleExportExcel}
-                className="bg-emerald-50 text-emerald-600 px-6 py-3.5 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-emerald-100 transition-all active:scale-95"
-              >
-                <FileSpreadsheet size={20} />
-                Excel
-              </button>
-              <button 
+              <button
                 onClick={() => window.print()}
-                className="bg-neutral-900 text-white px-8 py-3.5 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-neutral-800 transition-all active:scale-95 shadow-xl shadow-neutral-200"
+                className="bg-neutral-900 text-white px-6 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 hover:bg-neutral-800 transition-all shadow-sm"
               >
-                <Printer size={20} />
-                Imprimir / PDF
+                <Printer size={16} />
+                Imprimir A4
               </button>
             </div>
           </div>
 
-          <div className="bg-white p-6 sm:p-8 lg:p-12 rounded-[40px] border border-neutral-200 shadow-sm print:p-0 print:m-0 print:shadow-none print:border-none print:w-[210mm] print:h-[297mm] print:mx-auto">
-            <OfficialHeader 
-              settings={schoolSettings} 
-              setSettings={setSchoolSettings} 
-              extraInfo={{ classe: selectedClass?.level, periodo: 'Anual' }}
-            />
-            <div className="flex flex-col sm:flex-row justify-between gap-6 sm:gap-8 mb-8 print:mb-4 print:gap-4">
-              <div className="flex items-center gap-6">
-                <div className="w-24 h-24 print:w-20 print:h-20 rounded-3xl bg-neutral-100 border-4 border-white shadow-sm overflow-hidden ring-1 ring-neutral-200">
-                  <img src={`https://picsum.photos/seed/${selectedStudent?.id}/200/200`} alt={selectedStudent?.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                </div>
-                <div>
-                  <h3 className="text-3xl print:text-xl font-black text-neutral-900 tracking-tight">{selectedStudent?.name}</h3>
-                  <p className="text-xs font-bold text-neutral-400 uppercase tracking-widest mt-1">{selectedClass?.name} • {selectedClass?.level}</p>
-                  <div className="flex flex-wrap gap-2 mt-2">
-                    <p className="text-[10px] font-black text-emerald-600 uppercase tracking-widest bg-emerald-50 px-3 py-1 rounded-lg w-fit">BI: {selectedStudent?.bi}</p>
-                    <p className="text-[10px] font-black text-blue-600 uppercase tracking-widest bg-blue-50 px-3 py-1 rounded-lg w-fit">{selectedStudent?.enrollmentStatus}</p>
-                  </div>
-                </div>
-              </div>
-              <div className="text-right flex flex-col justify-center">
-                <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest">Ano Lectivo</p>
-                <p className="text-2xl font-black text-neutral-900">{schoolSettings.anoLectivo}</p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-4 sm:gap-6 mb-8 print:mb-4 bg-neutral-50/50 p-6 sm:p-8 print:p-4 rounded-3xl border border-neutral-100">
-              <div>
-                <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1">Data de Nascimento</p>
-                <p className="text-sm font-bold text-neutral-900">{selectedStudent?.birthDate}</p>
-              </div>
-              <div>
-                <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1">Gênero</p>
-                <p className="text-sm font-bold text-neutral-900">{selectedStudent?.gender === 'M' ? 'Masculino' : 'Feminino'}</p>
-              </div>
-              <div>
-                <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1">Data de Matrícula</p>
-                <p className="text-sm font-bold text-neutral-900">{selectedStudent?.enrollmentDate}</p>
-              </div>
-              <div>
-                <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1">Encarregado de Educação</p>
-                <p className="text-sm font-bold text-neutral-900">{selectedStudent?.guardianName}</p>
-              </div>
-              <div>
-                <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1">Contacto do Encarregado</p>
-                <p className="text-sm font-bold text-neutral-900">{selectedStudent?.guardianPhone}</p>
-              </div>
-              <div>
-                <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1">Turma / Período</p>
-                <p className="text-sm font-bold text-neutral-900">{selectedClass?.name} / {selectedClass?.shift}</p>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto overflow-y-hidden rounded-3xl border border-neutral-100 mb-8 print:mb-4">
-              <table className="w-full text-left border-collapse min-w-[600px] print:min-w-0">
-                <thead>
-                  <tr className="bg-neutral-50/50 border-b border-neutral-100">
-                    <th className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-[10px] font-black text-neutral-400 uppercase tracking-widest print:text-[8px] print:tracking-normal">Disciplina</th>
-                    <th className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-[10px] font-black text-neutral-400 uppercase tracking-widest text-center print:text-[8px] print:tracking-normal">1º Trim</th>
-                    <th className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-[10px] font-black text-neutral-400 uppercase tracking-widest text-center print:text-[8px] print:tracking-normal">2º Trim</th>
-                    <th className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-[10px] font-black text-neutral-400 uppercase tracking-widest text-center print:text-[8px] print:tracking-normal">3º Trim</th>
-                    <th className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-[10px] font-black text-neutral-400 uppercase tracking-widest text-center bg-neutral-50/80 print:text-[8px] print:tracking-normal">Média Anual</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-neutral-50">
-                  {subjects.map((subject, i) => {
-                    const m1 = calculateMT(selectedStudentId, subject, '1º Trimestre', getGrade, selectedClass?.level);
-                    const m2 = calculateMT(selectedStudentId, subject, '2º Trimestre', getGrade, selectedClass?.level);
-                    const m3 = calculateMT(selectedStudentId, subject, '3º Trimestre', getGrade, selectedClass?.level);
-                    const annual = calculateAnnual(selectedStudentId, subject, getGrade, selectedClass?.level);
-
-                    return (
-                      <tr key={`${subject}-${i}`} className="hover:bg-neutral-50/30 transition-colors">
-                        <td className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-sm print:text-[10px] font-black text-neutral-900">{subject}</td>
-                        <td className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-center text-sm print:text-[10px] font-bold">
-                          <span className={m1 >= getGradeScale(selectedClass?.level || '').threshold ? "text-neutral-900" : "text-rose-600"}>{formatGrade(m1)}</span>
-                        </td>
-                        <td className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-center text-sm print:text-[10px] font-bold">
-                          <span className={m2 >= getGradeScale(selectedClass?.level || '').threshold ? "text-neutral-900" : "text-rose-600"}>{formatGrade(m2)}</span>
-                        </td>
-                        <td className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-center text-sm print:text-[10px] font-bold">
-                          <span className={m3 >= getGradeScale(selectedClass?.level || '').threshold ? "text-neutral-900" : "text-rose-600"}>{formatGrade(m3)}</span>
-                        </td>
-                        <td className="px-4 py-3 sm:px-6 sm:py-4 print:px-2 print:py-2 text-center bg-neutral-50/30 print:bg-transparent">
-                          <span className={cn(
-                            "text-sm print:text-[10px] font-black",
-                            annual >= getGradeScale(selectedClass?.level || '').threshold ? "text-neutral-900" : "text-rose-600"
-                          )}>{formatGrade(annual)}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            {(() => {
-              const mfd_global = subjects.reduce((acc, sub) => {
-                return acc + calculateAnnual(selectedStudentId, sub, getGrade, selectedClass?.level);
-              }, 0) / (subjects.length || 1);
-
-              return (
-                <div className="grid grid-cols-3 gap-4 sm:gap-6 print:gap-4">
-                  <div className="p-4 sm:p-6 print:p-4 rounded-3xl bg-neutral-50 border border-neutral-100">
-                    <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1 print:mb-0 print:text-[8px]">Resultado Final</p>
-                    <p className={cn(
-                      "text-xl sm:text-2xl font-black print:text-lg",
-                      mfd_global >= getGradeScale(selectedClass?.level || '').threshold ? "text-neutral-900" : "text-rose-600"
-                    )}>
-                      {mfd_global >= getGradeScale(selectedClass?.level || '').threshold ? 'Aprovado' : 'Reprovado'}
-                    </p>
-                  </div>
-                  <div className="p-4 sm:p-6 print:p-4 rounded-3xl bg-neutral-50 border border-neutral-100">
-                    <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1 print:mb-0 print:text-[8px]">Assiduidade</p>
-                    <p className="text-xl sm:text-2xl font-black text-neutral-900 print:text-lg">95%</p>
-                  </div>
-                  <div className="p-4 sm:p-6 print:p-4 rounded-3xl bg-neutral-50 border border-neutral-100">
-                    <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest mb-1 print:mb-0 print:text-[8px]">Comportamento</p>
-                    <p className="text-xl sm:text-2xl font-black text-neutral-900 print:text-lg">Bom</p>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Espaço de Assinaturas e Data */}
-            <div className="mt-10 pt-8 border-t border-neutral-100 print:mt-6 print:pt-4 space-y-6 px-4 sm:px-6 lg:px-8 text-xs print:text-[9px]">
-              <div className="flex justify-end text-neutral-800 font-bold uppercase tracking-wide">
-                <span>Em _________________________, aos _____ de _________________ de 20____</span>
-              </div>
-              
-              <div className="grid grid-cols-3 gap-6 text-center mt-6 print:grid-cols-3">
-                <div className="flex flex-col items-center">
-                  <span className="font-black text-neutral-900 uppercase tracking-wider text-sm print:text-[10px]">O Professor</span>
-                  <div className="w-full max-w-[200px] border-b border-dashed border-neutral-300 mt-12 print:mt-8"></div>
-                  <span className="text-neutral-400 mt-2 font-medium">(Assinatura legível)</span>
-                </div>
-                <div className="flex flex-col items-center">
-                  <span className="font-black text-neutral-900 uppercase tracking-wider text-sm print:text-[10px]">O Subdirector Pedagógico</span>
-                  <div className="w-full max-w-[200px] border-b border-dashed border-neutral-300 mt-12 print:mt-8"></div>
-                  {schoolSettings.subdirectorName && (
-                    <span className="font-bold text-neutral-900 uppercase mt-2 text-xs print:text-[9px]">{schoolSettings.subdirectorName}</span>
-                  )}
-                  <span className={cn("text-neutral-400 font-medium", schoolSettings.subdirectorName ? "mt-0.5" : "mt-2")}>(Assinatura legível)</span>
-                </div>
-                <div className="flex flex-col items-center">
-                  <span className="font-black text-neutral-900 uppercase tracking-wider text-sm print:text-[10px]">O Director da Escola</span>
-                  <div className="w-full max-w-[200px] border-b border-dashed border-neutral-300 mt-12 print:mt-8"></div>
-                  {schoolSettings.directorName && (
-                    <span className="font-bold text-neutral-900 uppercase mt-2 text-xs print:text-[9px]">{schoolSettings.directorName}</span>
-                  )}
-                  <span className={cn("text-neutral-400 font-medium", schoolSettings.directorName ? "mt-0.5" : "mt-2")}>(Assinatura legível)</span>
-                </div>
-              </div>
-            </div>
+          <div className="overflow-x-auto pb-6 print:overflow-visible print:pb-0">
+            {activeEntries.map((entry, idx) => renderBoletimSheet(entry, idx))}
           </div>
         </div>
       )}
@@ -13304,7 +13589,7 @@ function BoletimView({ students, classes, grades, getGrade, schoolSettings, setS
   );
 }
 
-function CertificatesView({ students, classes, templates, onUpdateTemplates, schoolSettings, initialStudentId, initialTab, initialBulkIds, getGrade }: {
+function CertificatesView({ students, classes, templates, onUpdateTemplates, schoolSettings, initialStudentId, initialTab, initialBulkIds, getGrade, showToast, schoolSubsystems }: {
   students: Student[],
   classes: Class[],
   templates: CertificateTemplate[],
@@ -13313,9 +13598,11 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
   initialStudentId?: string,
   initialTab?: 'list' | 'editor' | 'issue',
   initialBulkIds?: string[],
-  getGrade: (studentId: string, subjectId: string, period: string, type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3') => number
+  getGrade: (studentId: string, subjectId: string, period: string, type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3' | 'Exame' | 'REC') => number,
+  showToast?: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void,
+  schoolSubsystems?: AngolanEducationSubsystem[]
 }) {
-  const [activeTab, setActiveTab] = useState<'list' | 'editor' | 'issue'>(initialTab || 'list');
+  const [activeTab, setActiveTab] = useState<'list' | 'editor' | 'issue'>(initialTab || 'issue');
   const [selectedTemplate, setSelectedTemplate] = useState<CertificateTemplate | null>(templates[0] || null);
   const [preselectedStudentId, setPreselectedStudentId] = useState<string>(initialStudentId || '');
   const [bulkIds, setBulkIds] = useState<string[]>(initialBulkIds || []);
@@ -13327,19 +13614,58 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
   }, [initialTab, initialStudentId, initialBulkIds]);
 
   const handleDeleteTemplate = (id: string) => {
-    onUpdateTemplates(templates.filter(t => t.id !== id));
+    onUpdateTemplates?.(templates.filter((t) => t.id !== id));
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
+      {/* Navegação de Certificados */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-3 rounded-2xl border border-neutral-200 shadow-sm no-print">
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setActiveTab('issue')}
+            className={cn(
+              'px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all',
+              activeTab === 'issue' ? 'bg-neutral-900 text-white shadow-sm' : 'text-neutral-600 hover:bg-neutral-100'
+            )}
+          >
+            <Award size={16} />
+            Certificado Oficial A4 (Branco)
+          </button>
+          <button
+            onClick={() => setActiveTab('list')}
+            className={cn(
+              'px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all',
+              activeTab === 'list' ? 'bg-neutral-900 text-white shadow-sm' : 'text-neutral-600 hover:bg-neutral-100'
+            )}
+          >
+            <FileText size={16} />
+            Modelos Personalizados ({templates.length})
+          </button>
+          <button
+            onClick={() => {
+              setSelectedTemplate(null);
+              setActiveTab('editor');
+            }}
+            className={cn(
+              'px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all',
+              activeTab === 'editor' ? 'bg-emerald-600 text-white shadow-sm' : 'text-emerald-700 bg-emerald-50 hover:bg-emerald-100'
+            )}
+          >
+            <Plus size={16} />
+            Criar Modelo Customizado
+          </button>
+        </div>
+      </div>
+
       {activeTab === 'list' && (
-        <div className="space-y-6">
+        <div className="space-y-6 no-print">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-2xl font-black text-neutral-900 tracking-tight">Modelos de Certificados</h3>
-              <p className="text-xs font-bold text-neutral-400 uppercase tracking-widest mt-1">Gira os seus modelos de diplomas e certificados</p>
+              <h3 className="text-2xl font-black text-neutral-900 tracking-tight">Modelos Personalizados</h3>
+              <p className="text-xs font-bold text-neutral-400 uppercase tracking-widest mt-1">Gira modelos customizados com imagem de fundo opcional</p>
             </div>
-            <button 
+            <button
               onClick={() => {
                 setSelectedTemplate(null);
                 setActiveTab('editor');
@@ -13352,12 +13678,12 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {templates.map(template => (
+            {templates.map((template) => (
               <div key={template.id} className="bg-white p-6 rounded-[32px] border border-neutral-200 shadow-sm hover:shadow-md transition-all group">
                 <div className="aspect-[1.414/1] bg-neutral-100 rounded-2xl mb-4 overflow-hidden border border-neutral-100 relative">
                   <img src={template.backgroundImage} alt={template.name} className="w-full h-full object-cover" />
                   <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                    <button 
+                    <button
                       onClick={() => {
                         setSelectedTemplate(template);
                         setActiveTab('issue');
@@ -13367,7 +13693,7 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
                     >
                       <Award size={20} />
                     </button>
-                    <button 
+                    <button
                       onClick={() => {
                         setSelectedTemplate(template);
                         setActiveTab('editor');
@@ -13377,7 +13703,7 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
                     >
                       <Edit size={20} />
                     </button>
-                    <button 
+                    <button
                       onClick={() => handleDeleteTemplate(template.id)}
                       className="p-3 bg-white text-rose-600 rounded-xl hover:bg-rose-50 transition-all"
                       title="Eliminar"
@@ -13391,14 +13717,16 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
               </div>
             ))}
             {templates.length === 0 && (
-              <div className="col-span-full py-20 text-center bg-white rounded-[40px] border border-dashed border-neutral-200">
-                <Award size={48} className="text-neutral-200 mx-auto mb-4" />
-                <p className="text-neutral-400 font-bold uppercase tracking-widest text-xs">Nenhum modelo de certificado encontrado</p>
-                <button 
-                  onClick={() => setActiveTab('editor')}
-                  className="mt-4 text-emerald-600 font-black hover:underline"
+              <div className="col-span-full py-16 text-center bg-white rounded-[32px] border border-dashed border-neutral-200">
+                <Award size={44} className="text-neutral-200 mx-auto mb-3" />
+                <p className="text-neutral-500 font-bold uppercase tracking-widest text-xs">
+                  Nenhum modelo customizado guardado — o Certificado Oficial A4 (Folha Branca) já está disponível na primeira aba!
+                </p>
+                <button
+                  onClick={() => setActiveTab('issue')}
+                  className="mt-4 bg-neutral-900 text-white px-5 py-2.5 rounded-xl text-xs font-black hover:bg-neutral-800 transition-all"
                 >
-                  Criar o primeiro modelo
+                  Ir para Emissão Oficial A4
                 </button>
               </div>
             )}
@@ -13407,13 +13735,13 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
       )}
 
       {activeTab === 'editor' && (
-        <TemplateEditor 
-          template={selectedTemplate} 
+        <TemplateEditor
+          template={selectedTemplate}
           onSave={(t) => {
             if (selectedTemplate) {
-              onUpdateTemplates(templates.map(item => item.id === t.id ? t : item));
+              onUpdateTemplates?.(templates.map((item) => (item.id === t.id ? t : item)));
             } else {
-              onUpdateTemplates([...templates, t]);
+              onUpdateTemplates?.([...templates, t]);
             }
             setActiveTab('list');
           }}
@@ -13421,8 +13749,8 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
         />
       )}
 
-      {activeTab === 'issue' && selectedTemplate && (
-        <CertificateIssuer 
+      {activeTab === 'issue' && (
+        <CertificateIssuer
           template={selectedTemplate}
           students={students}
           classes={classes}
@@ -13431,6 +13759,8 @@ function CertificatesView({ students, classes, templates, onUpdateTemplates, sch
           initialStudentId={preselectedStudentId}
           initialBulkIds={bulkIds}
           getGrade={getGrade}
+          showToast={showToast}
+          schoolSubsystems={schoolSubsystems}
         />
       )}
     </div>
@@ -13710,72 +14040,70 @@ function TemplateEditor({ template, onSave, onCancel }: {
   );
 }
 
-function CertificateIssuer({ template, students, classes, schoolSettings, onBack, initialStudentId, initialBulkIds, getGrade }: {
-  template: CertificateTemplate,
+function CertificateIssuer({ template, students, classes, schoolSettings, onBack, initialStudentId, initialBulkIds, getGrade, showToast, schoolSubsystems }: {
+  template: CertificateTemplate | null,
   students: Student[],
   classes: Class[],
   schoolSettings: SchoolSettings,
   onBack: () => void,
   initialStudentId?: string,
   initialBulkIds?: string[],
-  getGrade: (studentId: string, subjectId: string, period: string, type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3') => number
+  getGrade: (studentId: string, subjectId: string, period: string, type?: 'MAC' | 'NPT' | 'AC1' | 'AC2' | 'AC3' | 'Exame' | 'REC') => number,
+  showToast?: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void,
+  schoolSubsystems?: AngolanEducationSubsystem[]
 }) {
-  const [selectedStudentId, setSelectedStudentId] = useState(initialStudentId || '');
+  const [selectedStudentId, setSelectedStudentId] = useState(initialStudentId || students[0]?.id || '');
   const [searchTerm, setSearchTerm] = useState('');
+  const [subsystemFilter, setSubsystemFilter] = useState<string>('Todos');
+  const [classFilter, setClassFilter] = useState<string>('Todas');
   const [isBulkMode, setIsBulkMode] = useState(!!initialBulkIds && initialBulkIds.length > 0);
   const [bulkIds, setBulkIds] = useState<string[]>(initialBulkIds || []);
-  const selectedStudent = students.find(s => s.id === selectedStudentId);
-  const selectedClass = classes.find(c => c.id === selectedStudent?.classId);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+
+  useEffect(() => {
+    if (initialStudentId) {
+      setSelectedStudentId(initialStudentId);
+    }
+    if (initialBulkIds && initialBulkIds.length > 0) {
+      setBulkIds(initialBulkIds);
+      setIsBulkMode(true);
+    } else if (initialStudentId) {
+      setIsBulkMode(false);
+    }
+  }, [initialStudentId, initialBulkIds]);
+
+  const selectedStudent = students.find((s) => s.id === selectedStudentId);
+  const selectedClass = classes.find((c) => c.id === selectedStudent?.classId);
 
   const [certificateStyle, setCertificateStyle] = useState<'official' | 'custom'>('official');
   const [sidebarTab, setSidebarTab] = useState<'student' | 'details' | 'grades'>('student');
 
   const [certInfo, setCertInfo] = useState({
-    directorName: schoolSettings.directorName || 'Matos Enoque António',
-    schoolName: schoolSettings.nomeEscola || 'Escola Pré-Universitária de Luanda (PUNIV)',
-    schoolLocation: 'da Ingombota',
+    directorName: schoolSettings.directorName || 'Director(a) Geral',
+    subdirectorName: schoolSettings.subdirectorName || 'Subdirector(a) Pedagógico(a)',
+    schoolName: schoolSettings.nomeEscola || 'Instituição de Ensino',
+    schoolLocation: schoolSettings.administracaoMunicipal || 'Angola',
     naturalidade: 'Luanda',
-    municipio: 'Kilamba Kiaxi',
-    provincia: 'Luanda',
-    fatherName: 'Alexandre Muela',
-    motherName: 'Madalena Nzela Tchunanga',
+    municipio: schoolSettings.administracaoMunicipal?.replace(/Administração Municipal (de |da |do )?/i, '') || 'Luanda',
+    provincia: schoolSettings.governoProvincia?.replace(/Governo da Província (de |da |do )?/i, '') || 'Luanda',
+    fatherName: 'Não declarado',
+    motherName: 'Não declarada',
     biIssuer: 'Luanda',
-    biIssueDate: '24 de Junho de 2021',
-    biValidDate: '23 de Junho de 2026',
-    anoLectivo: schoolSettings.anoLectivo || '2023/2024',
-    termoPauta: '18 FB/12',
-    curso: 'Ciências Físicas e Biológicas',
-    resultado: 'Apta',
-    dataEmissao: '22 de Abril de 2026',
-    subdirectorName: schoolSettings.subdirectorName || 'Mariano Quimbulo Baptista',
-    birthDate: '05 de abril de 1997',
+    biIssueDate: 'N/D',
+    biValidDate: 'N/D',
+    anoLectivo: schoolSettings.anoLectivo || '2025/2026',
+    termoPauta: '01/2025',
+    curso: '',
+    resultadoOverride: '',
+    dataEmissao: formatLongDatePT(new Date()),
+    birthDate: '',
   });
 
-  const [certGrades, setCertGrades] = useState<Record<string, Record<string, { c10: string, c11: string, c12: string }>>>({});
-
-  const officialSubjects = {
-    formacaoGeral: [
-      { key: 'port', label: 'Língua Portuguesa' },
-      { key: 'lng_est', label: 'Inglês / Francês' },
-      { key: 'mat', label: 'Matemática' },
-      { key: 'inf', label: 'Informática' },
-      { key: 'fil', label: 'Filosofia' },
-      { key: 'ed_fis', label: 'Educação Física' }
-    ],
-    formacaoEspecifica: [
-      { key: 'bio', label: 'Biologia' },
-      { key: 'fis', label: 'Física' },
-      { key: 'qui', label: 'Química' },
-      { key: 'geo', label: 'Geologia' }
-    ],
-    opcao: [
-      { key: 'psi', label: 'Psicologia' },
-      { key: 'geom_desc', label: 'Geom.ª Descritiva' }
-    ]
-  };
+  // Edições manuais opcionais por aluno -> por disciplina -> valores de exibição
+  const [gradeOverrides, setGradeOverrides] = useState<Record<string, Record<string, Partial<CertificatePdfRow>>>>({});
 
   useEffect(() => {
-    setCertInfo(prev => ({
+    setCertInfo((prev) => ({
       ...prev,
       directorName: schoolSettings.directorName || prev.directorName,
       subdirectorName: schoolSettings.subdirectorName || prev.subdirectorName,
@@ -13786,274 +14114,462 @@ function CertificateIssuer({ template, students, classes, schoolSettings, onBack
 
   useEffect(() => {
     if (!selectedStudent) return;
-    
-    // Auto-update student details if available
-    setCertInfo(prev => ({
+    setCertInfo((prev) => ({
       ...prev,
-      bi: selectedStudent.bi || '',
-      birthDate: selectedStudent.birthDate || '05 de abril de 1997',
-      anoLectivo: schoolSettings.anoLectivo || '2023/2024',
-      curso: selectedClass?.course || 'Ciências Físicas e Biológicas',
-      directorName: schoolSettings.directorName || prev.directorName,
-      subdirectorName: schoolSettings.subdirectorName || prev.subdirectorName,
-      schoolName: schoolSettings.nomeEscola || prev.schoolName,
+      birthDate: selectedStudent.birthDate || prev.birthDate,
+      anoLectivo: schoolSettings.anoLectivo || prev.anoLectivo,
+      curso: selectedClass?.course || '',
+      resultadoOverride: '',
     }));
+  }, [selectedStudentId, selectedClass, schoolSettings.anoLectivo]);
 
-    if (!certGrades[selectedStudent.id]) {
-      const studentGrades: Record<string, { c10: string, c11: string, c12: string }> = {};
-      const allSubjects = [
-        ...officialSubjects.formacaoGeral,
-        ...officialSubjects.formacaoEspecifica,
-        ...officialSubjects.opcao
-      ];
-      
-      const classSubjects = getSubjectsForClass(selectedClass);
-      
-      allSubjects.forEach(sub => {
-        const dbSubject = classSubjects.find(s => 
-          s.toLowerCase().includes(sub.label.toLowerCase()) || 
-          sub.label.toLowerCase().includes(s.toLowerCase())
-        );
-        
-        let gradeVal = '--------';
-        if (dbSubject) {
-          const mfd = calculateAnnual(selectedStudent.id, dbSubject, getGrade, selectedClass?.level);
-          if (mfd > 0) {
-            gradeVal = `${Math.round(mfd)} Valores`;
-          }
-        }
-        
-        const is10 = selectedClass?.level.includes('10ª');
-        const is11 = selectedClass?.level.includes('11ª');
-        const is12 = selectedClass?.level.includes('12ª');
-        
-        studentGrades[sub.key] = {
-          c10: is10 ? gradeVal : '--------',
-          c11: is11 ? gradeVal : '--------',
-          c12: is12 ? gradeVal : '--------'
-        };
-      });
-      
-      setCertGrades(prev => ({
-        ...prev,
-        [selectedStudent.id]: studentGrades
-      }));
+  const availableSubsystems = useMemo(() => {
+    const set = new Set<string>();
+    (schoolSubsystems || []).forEach((s) => set.add(s));
+    classes.forEach((c) => set.add(inferClassSubsystem(c)));
+    return Array.from(set);
+  }, [classes, schoolSubsystems]);
+
+  const filteredClassesList = useMemo(() => {
+    if (subsystemFilter === 'Todos') return classes;
+    return classes.filter((c) => inferClassSubsystem(c) === subsystemFilter);
+  }, [classes, subsystemFilter]);
+
+  const filteredStudents = useMemo(() => {
+    return students.filter((s) => {
+      const sClass = classes.find((c) => c.id === s.classId);
+      if (subsystemFilter !== 'Todos') {
+        if (!sClass || inferClassSubsystem(sClass) !== subsystemFilter) return false;
+      }
+      if (classFilter !== 'Todas' && s.classId !== classFilter) return false;
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase();
+        if (!s.name.toLowerCase().includes(q) && !(s.bi || '').toLowerCase().includes(q)) return false;
+      }
+      return true;
+    }).sort((a, b) => a.name.localeCompare(b.name));
+  }, [students, classes, subsystemFilter, classFilter, searchTerm]);
+
+  const buildCertificateEntry = useCallback((student: Student, idxInBatch = 0): CertificatePdfEntry => {
+    const sClass = classes.find((c) => c.id === student.classId);
+    const level = sClass?.level || 'Classe Geral';
+    const subsystem = sClass ? inferClassSubsystem(sClass) : 'Ensino Geral';
+    const curso = (student.id === selectedStudentId && certInfo.curso) ? certInfo.curso : (sClass?.course || 'Geral');
+    const isExam = isExamClass(level);
+    const { threshold, max: maxScale } = getGradeScale(level);
+    const subjects = getSubjectsForClass(sClass);
+    const studentOverrides = gradeOverrides[student.id] || {};
+
+    let numericSum = 0;
+    let numericCount = 0;
+
+    const rows: CertificatePdfRow[] = subjects.map((subject) => {
+      const m1 = calculateMT(student.id, subject, '1º Trimestre', getGrade, level);
+      const m2 = calculateMT(student.id, subject, '2º Trimestre', getGrade, level);
+      const m3 = calculateMT(student.id, subject, '3º Trimestre', getGrade, level);
+      const ex = isExam
+        ? (getGrade(student.id, subject, 'Exame', 'Exame') || getGrade(student.id, subject, 'Exame', 'NPT') || 0)
+        : 0;
+      const rc = isExam
+        ? (getGrade(student.id, subject, 'Recurso', 'REC') || getGrade(student.id, subject, 'Recurso', 'Exame') || getGrade(student.id, subject, 'Exame', 'REC') || 0)
+        : 0;
+      const mfd = calculateAnnual(student.id, subject, getGrade, level);
+
+      const ov = studentOverrides[subject] || {};
+      const finalGradeStr = ov.finalGrade !== undefined ? ov.finalGrade : formatGrade(mfd);
+      const numericFinal = Number(finalGradeStr.replace(',', '.'));
+      if (!isNaN(numericFinal)) {
+        numericSum += numericFinal;
+        numericCount += 1;
+      }
+      const computedExtenso = ov.extenso !== undefined
+        ? ov.extenso
+        : (!isNaN(numericFinal) ? gradeToWordsPT(numericFinal) : '---');
+      const computedStatus = ov.status !== undefined
+        ? ov.status
+        : (!isNaN(numericFinal) ? (numericFinal >= threshold ? 'Apto' : 'N/Apto') : '---');
+
+      return {
+        subject,
+        mt1: ov.mt1 !== undefined ? ov.mt1 : formatGrade(m1),
+        mt2: ov.mt2 !== undefined ? ov.mt2 : formatGrade(m2),
+        mt3: ov.mt3 !== undefined ? ov.mt3 : formatGrade(m3),
+        exame: ov.exame !== undefined ? ov.exame : (ex > 0 ? formatGrade(ex) : '-'),
+        rec: ov.rec !== undefined ? ov.rec : (rc > 0 ? formatGrade(rc) : '-'),
+        finalGrade: finalGradeStr,
+        extenso: computedExtenso,
+        status: computedStatus,
+      };
+    });
+
+    const avgVal = numericCount > 0 ? numericSum / numericCount : 0;
+    const roundedAvg = Math.round(avgVal);
+    const mediaFinal = `${avgVal.toFixed(1).replace('.', ',')} / ${maxScale}`;
+    const mediaExtenso = gradeToWordsPT(roundedAvg);
+
+    const isFemale = student.gender === 'F';
+    const autoResultado = student.enrollmentStatus === 'Desistente'
+      ? 'Desistente'
+      : student.enrollmentStatus === 'Transferido'
+      ? 'Transferido'
+      : avgVal >= threshold
+      ? (isFemale ? 'Apta' : 'Apto')
+      : (isFemale ? 'Não Apta' : 'Não Apto');
+
+    const resultado = (student.id === selectedStudentId && certInfo.resultadoOverride.trim())
+      ? certInfo.resultadoOverride.trim()
+      : autoResultado;
+
+    const yearTag = (certInfo.anoLectivo || '2025').replace(/[^0-9]/g, '').slice(0, 4) || '2025';
+    const seqTag = String(idxInBatch + 1).padStart(3, '0');
+    const idTail = student.id.slice(-4).toUpperCase();
+
+    return {
+      student,
+      sClass,
+      certNumber: `${yearTag}-${seqTag}-${idTail}`,
+      directorName: certInfo.directorName || schoolSettings.directorName || 'Director(a) Geral',
+      subdirectorName: certInfo.subdirectorName || schoolSettings.subdirectorName || 'Subdirector(a) Pedagógico(a)',
+      schoolName: certInfo.schoolName || schoolSettings.nomeEscola || 'Instituição de Ensino',
+      schoolLocation: certInfo.schoolLocation,
+      republica: schoolSettings.republica || 'República de Angola',
+      direccaoMunicipal: schoolSettings.direccaoMunicipal || 'Ministério da Educação',
+      naturalidade: certInfo.naturalidade,
+      municipio: certInfo.municipio,
+      provincia: certInfo.provincia,
+      fatherName: certInfo.fatherName,
+      motherName: certInfo.motherName,
+      birthDate: student.birthDate || certInfo.birthDate,
+      biIssuer: certInfo.biIssuer,
+      biIssueDate: certInfo.biIssueDate,
+      biValidDate: certInfo.biValidDate,
+      anoLectivo: certInfo.anoLectivo || schoolSettings.anoLectivo || '2025/2026',
+      termoPauta: certInfo.termoPauta,
+      curso,
+      subsystem,
+      level,
+      isExam,
+      threshold,
+      maxScale,
+      rows,
+      mediaFinal,
+      mediaExtenso,
+      resultado,
+      dataEmissao: certInfo.dataEmissao,
+    };
+  }, [classes, getGrade, gradeOverrides, certInfo, schoolSettings, selectedStudentId]);
+
+  const targetStudents = useMemo(() => {
+    if (isBulkMode && bulkIds.length > 0) {
+      return bulkIds.map((id) => students.find((s) => s.id === id)).filter((s): s is Student => !!s);
     }
-  }, [selectedStudentId, selectedClass, schoolSettings]);
+    return selectedStudent ? [selectedStudent] : [];
+  }, [isBulkMode, bulkIds, students, selectedStudent]);
 
-  const resolveFieldValue = (student: Student | undefined, sClass: Class | undefined, type: string, customText?: string) => {
+  const certificateEntries = useMemo(
+    () => targetStudents.map((st, idx) => buildCertificateEntry(st, idx)),
+    [targetStudents, buildCertificateEntry]
+  );
+
+  const activeEntry = useMemo(
+    () => (selectedStudent ? buildCertificateEntry(selectedStudent, 0) : null),
+    [selectedStudent, buildCertificateEntry]
+  );
+
+  const updateSubjectGradeOverride = (subject: string, field: keyof CertificatePdfRow, val: string) => {
+    if (!selectedStudent) return;
+    setGradeOverrides((prev) => {
+      const stuMap = prev[selectedStudent.id] || {};
+      const currSub = stuMap[subject] || {};
+      const nextSub: Partial<CertificatePdfRow> = { ...currSub, [field]: val };
+      if (field === 'finalGrade') {
+        const num = Number(val.replace(',', '.'));
+        if (!isNaN(num)) {
+          nextSub.extenso = gradeToWordsPT(num);
+          const threshold = getGradeScale(selectedClass?.level || '').threshold;
+          nextSub.status = num >= threshold ? 'Apto' : 'N/Apto';
+        }
+      }
+      return {
+        ...prev,
+        [selectedStudent.id]: {
+          ...stuMap,
+          [subject]: nextSub,
+        },
+      };
+    });
+  };
+
+  const resetGradesToSystem = () => {
+    if (!selectedStudent) return;
+    setGradeOverrides((prev) => {
+      const next = { ...prev };
+      delete next[selectedStudent.id];
+      return next;
+    });
+    showToast?.('Notas sincronizadas diretamente com a pauta do aluno.', 'success');
+  };
+
+  const handleDownloadCertificatePdf = async () => {
+    if (certificateEntries.length === 0) return;
+    setIsExportingPdf(true);
+    try {
+      const insignia = await loadAngolaInsignia(schoolSettings?.logoBase64);
+      const filename = certificateEntries.length > 1
+        ? `Certificados_A4_${certificateEntries.length}_Alunos.pdf`
+        : `Certificado_A4_${certificateEntries[0].student.name.replace(/\s+/g, '_')}.pdf`;
+      generateCertificatesA4PDF(certificateEntries, insignia, filename);
+      showToast?.('Certificado(s) em folha branca A4 exportado(s) em PDF!', 'success');
+    } catch (err) {
+      console.error(err);
+      showToast?.('Erro ao gerar PDF do certificado.', 'error');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  const resolveCustomFieldValue = (student: Student | undefined, sClass: Class | undefined, type: string, customText?: string) => {
     if (!student) return '';
     if (type === 'studentName') return student.name;
     if (type === 'className') return sClass?.name || '';
     if (type === 'level') return sClass?.level || '';
     if (type === 'date') return new Date().toLocaleDateString('pt-PT');
     if (type === 'custom') return customText || '';
-    
+
     if (type === 'gradeSubject') {
-      if (!sClass) return '--------';
+      if (!sClass) return '---';
       const subjectName = customText || 'Matemática';
       const classSubjects = getSubjectsForClass(sClass);
-      const dbSubject = classSubjects.find(s => 
-        s.toLowerCase() === subjectName.toLowerCase() || 
+      const dbSubject = classSubjects.find((s) =>
+        s.toLowerCase() === subjectName.toLowerCase() ||
         s.toLowerCase().includes(subjectName.toLowerCase()) ||
         subjectName.toLowerCase().includes(s.toLowerCase())
       ) || subjectName;
       const annual = calculateAnnual(student.id, dbSubject, getGrade, sClass.level);
-      return annual > 0 ? `${Math.round(annual)} Valores` : '--------';
+      return `${formatGrade(annual)} Valores`;
     }
-    
+
     if (type === 'gradeAverage') {
-      if (!sClass) return '--------';
+      if (!sClass) return '---';
       const classSubjects = getSubjectsForClass(sClass);
-      if (classSubjects.length === 0) return '--------';
-      const mfd_global = classSubjects.reduce((acc, sub) => {
-        return acc + calculateAnnual(student.id, sub, getGrade, sClass.level);
-      }, 0) / classSubjects.length;
+      if (classSubjects.length === 0) return '---';
+      const mfd_global = classSubjects.reduce((acc, sub) => acc + calculateAnnual(student.id, sub, getGrade, sClass.level), 0) / classSubjects.length;
       return `${mfd_global.toFixed(1)} Valores`;
     }
-    
+
     if (type === 'gradeResult') {
-      if (!sClass) return '--------';
+      if (!sClass) return '---';
       const classSubjects = getSubjectsForClass(sClass);
-      if (classSubjects.length === 0) return '--------';
-      const mfd_global = classSubjects.reduce((acc, sub) => {
-        return acc + calculateAnnual(student.id, sub, getGrade, sClass.level);
-      }, 0) / classSubjects.length;
+      if (classSubjects.length === 0) return '---';
+      const mfd_global = classSubjects.reduce((acc, sub) => acc + calculateAnnual(student.id, sub, getGrade, sClass.level), 0) / classSubjects.length;
       const threshold = getGradeScale(sClass.level || '').threshold;
-      return mfd_global >= threshold ? 'Aprovado' : 'Reprovado';
+      return mfd_global >= threshold ? 'Apto' : 'N/Apto';
     }
-    
+
     return '';
   };
 
-  const filteredStudents = students.filter(s => 
-    s.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    s.bi.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  const getFieldValue = (type: string, customText?: string) => {
-    return resolveFieldValue(selectedStudent, selectedClass, type, customText);
-  };
-
-  const updateGradeValue = (subKey: string, field: 'c10' | 'c11' | 'c12', val: string) => {
-    if (!selectedStudent) return;
-    setCertGrades(prev => {
-      const current = prev[selectedStudent.id] || {};
-      const subObj = current[subKey] || { c10: '--------', c11: '--------', c12: '--------' };
-      return {
-        ...prev,
-        [selectedStudent.id]: {
-          ...current,
-          [subKey]: {
-            ...subObj,
-            [field]: val
-          }
-        }
-      };
-    });
-  };
-
-  const renderOfficialCertificate = (student: Student, sClass: Class | undefined) => {
-    const sGrades = certGrades[student.id] || {};
-    const getGradeValue = (subKey: string) => {
-      return sGrades[subKey] || { c10: '--------', c11: '--------', c12: '--------' };
-    };
+  const renderOfficialCertificate = (entry: CertificatePdfEntry, idx: number, total: number) => {
+    const { student, isExam, threshold } = entry;
+    const isFemale = student.gender === 'F';
+    const nascido = isFemale ? 'nascida' : 'nascido';
+    const filho = isFemale ? 'filha' : 'filho';
+    const portador = isFemale ? 'portadora' : 'portador';
 
     return (
-      <div 
+      <div
+        key={student.id}
         id={`cert-${student.id}`}
-        className="print-certificate-target bg-white text-neutral-900 font-serif relative border-[12px] border-double border-red-600 flex flex-col justify-between select-text"
-        style={{
-          width: '100%',
-          maxWidth: '210mm',
-          height: '297mm',
-          padding: '14mm',
-          boxSizing: 'border-box',
-          margin: '0 auto',
-          backgroundColor: 'white'
-        }}
+        className={cn(
+          'a4-white-sheet bg-white text-neutral-900 font-serif relative border-[6px] border-double border-neutral-800 p-8 sm:p-10 flex flex-col justify-between select-text',
+          idx < total - 1 ? 'a4-page-break mb-8 print:mb-0' : ''
+        )}
       >
-        {/* Top Header */}
-        <div className="flex flex-col items-center text-center space-y-0.5">
-          <img 
-            src={schoolSettings.logoBase64 || ANGOLA_INSIGNIA_URL} 
-            alt="Insígnia da República de Angola" 
-            className="w-14 h-14 object-contain mb-1 drop-shadow-sm"
-            referrerPolicy="no-referrer"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).src = ANGOLA_INSIGNIA_FALLBACK;
-            }}
-          />
-          <h2 contentEditable suppressContentEditableWarning className="text-[10px] font-bold uppercase tracking-wider text-neutral-800 leading-none outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 p-0.5 rounded transition-all">{schoolSettings.republica || "República de Angola"}</h2>
-          <h3 contentEditable suppressContentEditableWarning className="text-[9px] font-medium text-neutral-700 leading-none outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 p-0.5 rounded transition-all">{schoolSettings.direccaoMunicipal || "Ministério da Educação"}</h3>
-          <h4 contentEditable suppressContentEditableWarning className="text-[9px] font-bold uppercase tracking-widest text-neutral-800 leading-none outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 p-0.5 rounded transition-all">{schoolSettings.nomeEscola || "Ensino Geral"}</h4>
-        </div>
+        {/* Filete interior subtil + Registo */}
+        <div className="border border-neutral-300 p-5 sm:p-6 flex-1 flex flex-col justify-between">
+          <div>
+            <div className="flex justify-end mb-1">
+              <span className="font-sans text-[9px] font-bold uppercase tracking-widest text-neutral-500">
+                Registo Nº: {entry.certNumber}
+              </span>
+            </div>
 
-        {/* Certificate Title */}
-        <div className="text-center my-2">
-          <h1 contentEditable suppressContentEditableWarning className="text-xl font-black text-red-600 tracking-wider uppercase font-serif outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 p-0.5 rounded transition-all">Certificado de Habilitações</h1>
-        </div>
+            {/* Cabeçalho Oficial de Angola */}
+            <div className="flex flex-col items-center text-center space-y-0.5 mb-3">
+              <img
+                src={schoolSettings.logoBase64 || ANGOLA_INSIGNIA_URL}
+                alt="Insígnia da República de Angola"
+                className="w-14 h-14 object-contain mb-1"
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).src = ANGOLA_INSIGNIA_FALLBACK;
+                }}
+              />
+              <h2 contentEditable suppressContentEditableWarning className="text-[11px] font-bold uppercase tracking-widest text-neutral-900 outline-none focus:bg-amber-50 px-1 rounded">
+                {entry.republica}
+              </h2>
+              <h3 contentEditable suppressContentEditableWarning className="text-[10px] font-medium text-neutral-700 outline-none focus:bg-amber-50 px-1 rounded">
+                {entry.direccaoMunicipal}
+              </h3>
+              <h4 contentEditable suppressContentEditableWarning className="text-xs font-bold uppercase tracking-wider text-neutral-900 outline-none focus:bg-amber-50 px-1 rounded">
+                {entry.schoolName}
+              </h4>
+            </div>
 
-        {/* Certificate Text Body */}
-        <div className="text-[9px] leading-relaxed text-justify text-neutral-800 px-2 space-y-1.5">
-          <p contentEditable suppressContentEditableWarning className="outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 p-1 rounded transition-all">
-            <span className="font-bold uppercase">{certInfo.directorName}</span>, Director (a) da <span className="font-bold">{certInfo.schoolName}</span> {certInfo.schoolLocation}, declara em cumprimento do despacho no requerimento que fica arquivado nesta secretaria que, <span className="font-bold text-red-600 uppercase">{student.name}</span>, natural de <span className="font-bold">{certInfo.naturalidade}</span>, Município de <span className="font-bold">{certInfo.municipio}</span>, Província de <span className="font-bold">{certInfo.provincia}</span>, Filho de <span className="font-bold">{certInfo.fatherName}</span> e de <span className="font-bold">{certInfo.motherName}</span>, nascido aos <span className="font-bold">{student.birthDate || certInfo.birthDate}</span>, portador do B.I. nº <span className="font-bold">{student.bi}</span>, passado pelo arquivo de identificação de <span className="font-bold">{certInfo.biIssuer}</span>, aos <span className="font-bold">{certInfo.biIssueDate}</span>, válido até <span className="font-bold">{certInfo.biValidDate}</span>.
-          </p>
-          <p contentEditable suppressContentEditableWarning className="outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 p-1 rounded transition-all">
-            <span className="font-bold">Concluiu</span> nesta escola <span className="font-bold">{certInfo.schoolName}</span> ano lectivo de <span className="font-bold">{certInfo.anoLectivo}</span>, no termo e pauta nº <span className="font-bold">{certInfo.termoPauta}</span> no Curso de <span className="font-bold italic">{sClass?.course || certInfo.curso}</span>. Como resultado final de <span className="font-bold">{certInfo.resultado}</span> e Obteve as Seguintes Classificações:
-          </p>
-        </div>
+            {/* Título */}
+            <div className="text-center my-3">
+              <h1 contentEditable suppressContentEditableWarning className="text-xl font-black text-neutral-900 tracking-wider uppercase font-serif outline-none focus:bg-amber-50 inline-block border-b-2 border-neutral-800 pb-1 px-4">
+                Certificado de Habilitações
+              </h1>
+            </div>
 
-        {/* Grades Table */}
-        <div className="px-2 my-1.5">
-          <table className="w-full text-[8px] border-collapse border-2 border-black">
-            <thead>
-              <tr className="bg-neutral-50 font-bold text-center">
-                <th className="border border-black p-1 text-left w-2/5">DISCIPLINAS</th>
-                <th className="border border-black p-1 w-1/5">10ª Classe</th>
-                <th className="border border-black p-1 w-1/5">11ª Classe</th>
-                <th className="border border-black p-1 w-1/5">12ª Classe</th>
-              </tr>
-            </thead>
-            <tbody>
-              {/* Formação Geral */}
-              <tr className="bg-neutral-100 font-bold text-[7.5px]">
-                <td colSpan={4} className="border border-black p-0.5 px-1 text-left uppercase tracking-wide font-sans">Formação Geral</td>
-              </tr>
-              {officialSubjects.formacaoGeral.map((sub, i) => {
-                const gr = getGradeValue(sub.key);
-                return (
-                  <tr key={`fg-${sub.key}-${i}`} className="hover:bg-neutral-50">
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 px-1 font-bold text-left uppercase text-[7px] outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{sub.label}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c10}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c11}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c12}</td>
+            {/* Corpo da Declaração */}
+            <div className="text-[10.5px] leading-relaxed text-justify text-neutral-900 space-y-2 mb-3">
+              <p contentEditable suppressContentEditableWarning className="outline-none focus:bg-amber-50/70 p-0.5 rounded">
+                <span className="font-bold uppercase">{entry.directorName}</span>, Director(a) da{' '}
+                <span className="font-bold">{entry.schoolName}</span> ({entry.schoolLocation}), certifica, em cumprimento do despacho exarado no requerimento arquivado nesta secretaria, que{' '}
+                <span className="font-bold uppercase">{student.name}</span>, natural de{' '}
+                <span className="font-bold">{entry.naturalidade}</span>, Município de{' '}
+                <span className="font-bold">{entry.municipio}</span>, Província de{' '}
+                <span className="font-bold">{entry.provincia}</span>, {filho} de{' '}
+                <span className="font-bold">{entry.fatherName}</span> e de{' '}
+                <span className="font-bold">{entry.motherName}</span>, {nascido} aos{' '}
+                <span className="font-bold">{formatDatePT(entry.birthDate)}</span>, {portador} do B.I. nº{' '}
+                <span className="font-bold">{student.bi || 'N/D'}</span>, passado pelo Arquivo de Identificação de{' '}
+                <span className="font-bold">{entry.biIssuer}</span>, aos{' '}
+                <span className="font-bold">{entry.biIssueDate}</span>, válido até{' '}
+                <span className="font-bold">{entry.biValidDate}</span>,
+              </p>
+              <p contentEditable suppressContentEditableWarning className="outline-none focus:bg-amber-50/70 p-0.5 rounded">
+                frequentou e concluiu neste estabelecimento de ensino, no Ano Lectivo de{' '}
+                <span className="font-bold">{entry.anoLectivo}</span>, a{' '}
+                <span className="font-bold">{entry.level}</span>
+                {entry.curso && entry.curso !== 'Geral' ? (
+                  <> no Curso de <span className="font-bold italic">{entry.curso}</span></>
+                ) : null}{' '}
+                (<span className="font-semibold">{entry.subsystem}</span>), conforme consta do Termo e Pauta nº{' '}
+                <span className="font-bold">{entry.termoPauta}</span>, obtendo a média final de{' '}
+                <span className="font-bold">{entry.mediaFinal}</span> ({entry.mediaExtenso}) e resultado final de{' '}
+                <span className="font-bold uppercase">{entry.resultado}</span>, com as seguintes classificações por disciplina:
+              </p>
+            </div>
+
+            {/* Tabela Dinâmica das Notas Reais do Aluno */}
+            <div className="my-2 overflow-x-auto">
+              <table className="w-full text-[9px] border-collapse border border-neutral-800 font-sans">
+                <thead>
+                  <tr className="bg-neutral-100 font-bold text-neutral-900">
+                    <th className="border border-neutral-800 px-1.5 py-1.5 text-center w-7">Nº</th>
+                    <th className="border border-neutral-800 px-2 py-1.5 text-left">Disciplina</th>
+                    <th className="border border-neutral-800 px-1.5 py-1.5 text-center">1º T</th>
+                    <th className="border border-neutral-800 px-1.5 py-1.5 text-center">2º T</th>
+                    <th className="border border-neutral-800 px-1.5 py-1.5 text-center">3º T</th>
+                    {isExam && (
+                      <>
+                        <th className="border border-neutral-800 px-1.5 py-1.5 text-center">Exame</th>
+                        <th className="border border-neutral-800 px-1.5 py-1.5 text-center">REC</th>
+                      </>
+                    )}
+                    <th className="border border-neutral-800 px-1.5 py-1.5 text-center bg-neutral-100">Nota Final</th>
+                    <th className="border border-neutral-800 px-2 py-1.5 text-left">Classificação por Extenso</th>
+                    <th className="border border-neutral-800 px-1.5 py-1.5 text-center">Situação</th>
                   </tr>
-                );
-              })}
-
-              {/* Formação Específica */}
-              <tr className="bg-neutral-100 font-bold text-[7.5px]">
-                <td colSpan={4} className="border border-black p-0.5 px-1 text-left uppercase tracking-wide font-sans">Formação Específica</td>
-              </tr>
-              {officialSubjects.formacaoEspecifica.map((sub, i) => {
-                const gr = getGradeValue(sub.key);
-                return (
-                  <tr key={`fe-${sub.key}-${i}`} className="hover:bg-neutral-50">
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 px-1 font-bold text-left uppercase text-[7px] outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{sub.label}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c10}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c11}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c12}</td>
+                </thead>
+                <tbody>
+                  {entry.rows.map((r, rIdx) => {
+                    const numFinal = Number(r.finalGrade.replace(',', '.'));
+                    const pass = isNaN(numFinal) ? true : numFinal >= threshold;
+                    return (
+                      <tr key={`${r.subject}-${rIdx}`}>
+                        <td className="border border-neutral-700 px-1.5 py-1 text-center text-neutral-600">{rIdx + 1}</td>
+                        <td contentEditable suppressContentEditableWarning className="border border-neutral-700 px-2 py-1 font-bold text-neutral-900 outline-none focus:bg-amber-50">
+                          {r.subject}
+                        </td>
+                        <td contentEditable suppressContentEditableWarning className="border border-neutral-700 px-1.5 py-1 text-center font-medium outline-none focus:bg-amber-50">
+                          {r.mt1}
+                        </td>
+                        <td contentEditable suppressContentEditableWarning className="border border-neutral-700 px-1.5 py-1 text-center font-medium outline-none focus:bg-amber-50">
+                          {r.mt2}
+                        </td>
+                        <td contentEditable suppressContentEditableWarning className="border border-neutral-700 px-1.5 py-1 text-center font-medium outline-none focus:bg-amber-50">
+                          {r.mt3}
+                        </td>
+                        {isExam && (
+                          <>
+                            <td contentEditable suppressContentEditableWarning className="border border-neutral-700 px-1.5 py-1 text-center font-medium outline-none focus:bg-amber-50">
+                              {r.exame || '-'}
+                            </td>
+                            <td contentEditable suppressContentEditableWarning className="border border-neutral-700 px-1.5 py-1 text-center font-medium outline-none focus:bg-amber-50">
+                              {r.rec || '-'}
+                            </td>
+                          </>
+                        )}
+                        <td contentEditable suppressContentEditableWarning className={cn('border border-neutral-700 px-1.5 py-1 text-center font-black bg-neutral-50 outline-none focus:bg-amber-50', pass ? 'text-neutral-900' : 'text-rose-700')}>
+                          {r.finalGrade}
+                        </td>
+                        <td contentEditable suppressContentEditableWarning className="border border-neutral-700 px-2 py-1 text-left font-medium text-neutral-800 outline-none focus:bg-amber-50">
+                          {r.extenso}
+                        </td>
+                        <td className={cn('border border-neutral-700 px-1.5 py-1 text-center font-black uppercase text-[8px]', r.status === 'Apto' ? 'text-emerald-700' : 'text-rose-700')}>
+                          {r.status}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  <tr className="bg-neutral-100 font-black text-neutral-900">
+                    <td colSpan={isExam ? 7 : 5} className="border border-neutral-800 px-2 py-1.5 text-right uppercase tracking-wider text-[8.5px]">
+                      Média Final Global do Aluno
+                    </td>
+                    <td className="border border-neutral-800 px-1.5 py-1.5 text-center">{entry.mediaFinal}</td>
+                    <td className="border border-neutral-800 px-2 py-1.5 text-left">{entry.mediaExtenso}</td>
+                    <td className="border border-neutral-800 px-1.5 py-1.5 text-center uppercase">{entry.resultado}</td>
                   </tr>
-                );
-              })}
-
-              {/* Opção */}
-              <tr className="bg-neutral-100 font-bold text-[7.5px]">
-                <td colSpan={4} className="border border-black p-0.5 px-1 text-left uppercase tracking-wide font-sans">Opção</td>
-              </tr>
-              {officialSubjects.opcao.map((sub, i) => {
-                const gr = getGradeValue(sub.key);
-                return (
-                  <tr key={`op-${sub.key}-${i}`} className="hover:bg-neutral-50">
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 px-1 font-bold text-left uppercase text-[7px] outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{sub.label}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c10}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c11}</td>
-                    <td contentEditable suppressContentEditableWarning className="border border-black p-0.5 text-center font-medium outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60">{gr.c12}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Certificate Footer Text */}
-        <div className="text-[9px] leading-relaxed text-justify text-neutral-800 px-2 mt-1">
-          <p contentEditable suppressContentEditableWarning className="outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 p-1 rounded transition-all">
-            Por ser verdade e me ter sido solicitado e assim constar nos documentos arquivados passou-se o presente certificado que por mim vai assinado e autenticado com selo branco em uso neste estabelecimento de ensino. Escola <span className="font-bold">{certInfo.schoolName}</span> {certInfo.schoolLocation}, aos <span className="font-bold">{certInfo.dataEmissao}</span>.
-          </p>
-        </div>
-
-        {/* Signatures Block */}
-        <div className="grid grid-cols-2 gap-6 text-center px-4 mt-3 relative">
-          <div className="flex flex-col items-center">
-            <span contentEditable suppressContentEditableWarning className="font-bold text-[8.5px] uppercase tracking-wider text-neutral-800 outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 px-1 rounded">O Subdirector Pedagógico</span>
-            <div className="w-full max-w-[150px] border-b border-dashed border-neutral-400 mt-8"></div>
-            <span contentEditable suppressContentEditableWarning className="text-neutral-900 mt-1 text-[8.5px] font-bold uppercase outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 px-1 rounded">{certInfo.subdirectorName}</span>
-            <span contentEditable suppressContentEditableWarning className="text-neutral-400 text-[6.5px] italic outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 px-1 rounded">(Assinatura legível)</span>
+                </tbody>
+              </table>
+            </div>
           </div>
-          <div className="flex flex-col items-center relative">
-            <span contentEditable suppressContentEditableWarning className="font-bold text-[8.5px] uppercase tracking-wider text-neutral-800 outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 px-1 rounded">O Director Geral</span>
-            <div className="w-full max-w-[150px] border-b border-dashed border-neutral-400 mt-8"></div>
-            <span contentEditable suppressContentEditableWarning className="text-neutral-900 mt-1 text-[8.5px] font-bold uppercase outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 px-1 rounded">{certInfo.directorName}</span>
-            <span contentEditable suppressContentEditableWarning className="text-neutral-400 text-[6.5px] italic outline-none hover:bg-neutral-50/80 focus:bg-amber-50/60 px-1 rounded">(Assinatura legível)</span>
-            
-            {/* Visual Stamp Area */}
-            <div className="absolute right-0 bottom-[-5px] w-16 h-16 border-2 border-blue-600/20 rounded-full flex items-center justify-center text-blue-600/30 font-mono text-[5.5px] uppercase tracking-tighter rotate-12 select-none pointer-events-none">
-              <div className="text-center scale-90 leading-none">
-                <p className="font-bold">PUNIV</p>
-                <p className="text-[4px]">MINISTÉRIO EDUCAÇÃO</p>
-                <p className="font-bold text-[5px]">SELO BRANCO</p>
+
+          {/* Fecho e Assinaturas */}
+          <div className="pt-3">
+            <div className="text-[10px] leading-relaxed text-justify text-neutral-900 mb-5">
+              <p contentEditable suppressContentEditableWarning className="outline-none focus:bg-amber-50/70 p-0.5 rounded">
+                Por ser verdade, mandei passar o presente Certificado de Habilitações que vai por mim assinado e autenticado com o selo branco em uso neste estabelecimento de ensino.{' '}
+                <span className="font-bold">{entry.schoolName}</span> ({entry.schoolLocation}), aos{' '}
+                <span className="font-bold">{entry.dataEmissao}</span>.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-4 text-center items-end relative">
+              <div className="flex flex-col items-center">
+                <span contentEditable suppressContentEditableWarning className="font-bold text-[9.5px] uppercase tracking-wider text-neutral-900 outline-none focus:bg-amber-50">
+                  O(A) Subdirector(a) Pedagógico(a)
+                </span>
+                <div className="w-full max-w-[165px] border-b border-neutral-700 mt-10"></div>
+                <span contentEditable suppressContentEditableWarning className="text-neutral-900 mt-1 text-[9px] font-bold uppercase outline-none focus:bg-amber-50">
+                  {entry.subdirectorName}
+                </span>
+                <span className="text-neutral-500 text-[7.5px] italic">(Assinatura legível)</span>
+              </div>
+
+              <div className="flex flex-col items-center justify-center">
+                <div className="w-20 h-20 border-2 border-neutral-400 rounded-full flex items-center justify-center text-neutral-500 font-sans text-[6.5px] uppercase tracking-tight select-none">
+                  <div className="text-center leading-tight px-1">
+                    <p className="font-black text-[6px]">REP. ANGOLA</p>
+                    <p className="text-[5px] my-0.5">MIN. EDUCAÇÃO</p>
+                    <p className="font-black text-[6px]">SELO BRANCO</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-center">
+                <span contentEditable suppressContentEditableWarning className="font-bold text-[9.5px] uppercase tracking-wider text-neutral-900 outline-none focus:bg-amber-50">
+                  O(A) Director(a) Geral
+                </span>
+                <div className="w-full max-w-[165px] border-b border-neutral-700 mt-10"></div>
+                <span contentEditable suppressContentEditableWarning className="text-neutral-900 mt-1 text-[9px] font-bold uppercase outline-none focus:bg-amber-50">
+                  {entry.directorName}
+                </span>
+                <span className="text-neutral-500 text-[7.5px] italic">(Assinatura legível)</span>
               </div>
             </div>
           </div>
@@ -14063,48 +14579,64 @@ function CertificateIssuer({ template, students, classes, schoolSettings, onBack
   };
 
   return (
-    <div className="space-y-8">
-      <div className="flex items-center justify-between">
-        <button onClick={onBack} className="flex items-center gap-2 text-neutral-500 font-bold hover:text-neutral-900 transition-colors">
-          <ChevronRight className="rotate-180" size={20} />
-          Voltar aos Modelos
-        </button>
-        <div className="flex gap-3">
-          {bulkIds.length > 0 && (
-            <button 
-              onClick={() => {
-                setIsBulkMode(true);
-                setTimeout(() => window.print(), 500);
-              }}
-              className="bg-amber-600 text-white px-8 py-3.5 rounded-2xl font-black flex items-center gap-3 hover:bg-amber-700 transition-all active:scale-95 shadow-xl shadow-amber-100 animate-pulse"
-            >
-              <Award size={20} />
-              Imprimir Todos ({bulkIds.length})
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-neutral-200 shadow-sm no-print">
+        <div className="flex items-center gap-3">
+          {template && (
+            <button onClick={onBack} className="flex items-center gap-2 text-neutral-500 font-bold hover:text-neutral-900 transition-colors text-xs">
+              <ChevronRight className="rotate-180" size={18} />
+              Modelos
             </button>
           )}
-          <button 
-            onClick={() => {
-              setIsBulkMode(false);
-              setTimeout(() => window.print(), 100);
-            }}
-            disabled={!selectedStudentId}
-            className="bg-neutral-900 text-white px-8 py-3.5 rounded-2xl font-black flex items-center gap-3 hover:bg-neutral-800 transition-all active:scale-95 shadow-xl shadow-neutral-200 disabled:opacity-50"
+          <div className="text-xs font-black uppercase tracking-wider text-neutral-700">
+            {isBulkMode
+              ? `Emissão em Lote (${certificateEntries.length} alunos)`
+              : selectedStudent
+              ? `Certificado A4 • ${selectedStudent.name}`
+              : 'Seleccione um aluno'}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2.5">
+          {bulkIds.length > 0 && (
+            <button
+              onClick={() => setIsBulkMode(!isBulkMode)}
+              className={cn(
+                'px-4 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 transition-all',
+                isBulkMode ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+              )}
+            >
+              <Award size={16} />
+              {isBulkMode ? `Modo Lote Activo (${bulkIds.length})` : `Ver Lote (${bulkIds.length})`}
+            </button>
+          )}
+          <button
+            onClick={handleDownloadCertificatePdf}
+            disabled={certificateEntries.length === 0 || isExportingPdf}
+            className="bg-emerald-600 text-white px-5 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 hover:bg-emerald-700 transition-all shadow-sm disabled:opacity-50"
           >
-            <Printer size={20} />
-            Imprimir Seleccionado
+            <FileDown size={16} />
+            {isExportingPdf ? 'A gerar PDF...' : `Baixar PDF (A4 Branco${certificateEntries.length > 1 ? ` - ${certificateEntries.length}` : ''})`}
+          </button>
+          <button
+            onClick={() => window.print()}
+            disabled={certificateEntries.length === 0}
+            className="bg-neutral-900 text-white px-6 py-2.5 rounded-xl text-xs font-black flex items-center gap-2 hover:bg-neutral-800 transition-all shadow-sm disabled:opacity-50"
+          >
+            <Printer size={16} />
+            Imprimir A4
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <div className="bg-white p-6 sm:p-8 rounded-[32px] border border-neutral-200 shadow-sm h-fit space-y-6">
-          {/* Tabs header */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="bg-white p-6 rounded-[28px] border border-neutral-200 shadow-sm h-fit space-y-5 no-print">
           <div className="flex border-b border-neutral-100 pb-2">
             <button
               onClick={() => setSidebarTab('student')}
               className={cn(
-                "flex-1 pb-2 text-xs font-black uppercase tracking-wider transition-colors",
-                sidebarTab === 'student' ? "text-emerald-600 border-b-2 border-emerald-600" : "text-neutral-400 hover:text-neutral-600"
+                'flex-1 pb-2 text-xs font-black uppercase tracking-wider transition-colors',
+                sidebarTab === 'student' ? 'text-emerald-600 border-b-2 border-emerald-600' : 'text-neutral-400 hover:text-neutral-600'
               )}
             >
               Aluno
@@ -14112,8 +14644,8 @@ function CertificateIssuer({ template, students, classes, schoolSettings, onBack
             <button
               onClick={() => setSidebarTab('details')}
               className={cn(
-                "flex-1 pb-2 text-xs font-black uppercase tracking-wider transition-colors",
-                sidebarTab === 'details' ? "text-emerald-600 border-b-2 border-emerald-600" : "text-neutral-400 hover:text-neutral-600"
+                'flex-1 pb-2 text-xs font-black uppercase tracking-wider transition-colors',
+                sidebarTab === 'details' ? 'text-emerald-600 border-b-2 border-emerald-600' : 'text-neutral-400 hover:text-neutral-600'
               )}
             >
               Parâmetros
@@ -14122,443 +14654,440 @@ function CertificateIssuer({ template, students, classes, schoolSettings, onBack
               onClick={() => setSidebarTab('grades')}
               disabled={!selectedStudentId}
               className={cn(
-                "flex-1 pb-2 text-xs font-black uppercase tracking-wider transition-colors disabled:opacity-40",
-                sidebarTab === 'grades' ? "text-emerald-600 border-b-2 border-emerald-600" : "text-neutral-400 hover:text-neutral-600"
+                'flex-1 pb-2 text-xs font-black uppercase tracking-wider transition-colors disabled:opacity-40',
+                sidebarTab === 'grades' ? 'text-emerald-600 border-b-2 border-emerald-600' : 'text-neutral-400 hover:text-neutral-600'
               )}
             >
-              Notas A4
+              Notas Reais
             </button>
           </div>
 
           {sidebarTab === 'student' && (
-            <div className="space-y-4">
-              <h4 className="text-sm font-black text-neutral-900 tracking-tight uppercase">Seleccionar Aluno</h4>
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-2">
+                <select
+                  value={subsystemFilter}
+                  onChange={(e) => {
+                    setSubsystemFilter(e.target.value);
+                    setClassFilter('Todas');
+                  }}
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                >
+                  <option value="Todos">Todos os Subsistemas</option>
+                  {availableSubsystems.map((sub) => (
+                    <option key={sub} value={sub}>{sub}</option>
+                  ))}
+                </select>
+                <select
+                  value={classFilter}
+                  onChange={(e) => setClassFilter(e.target.value)}
+                  className="w-full px-3 py-2 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                >
+                  <option value="Todas">Todas as Turmas</option>
+                  {filteredClassesList.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name} • {c.level}</option>
+                  ))}
+                </select>
+              </div>
+
+              {classFilter !== 'Todas' && filteredStudents.length > 0 && (
+                <button
+                  onClick={() => {
+                    setBulkIds(filteredStudents.map((s) => s.id));
+                    setIsBulkMode(true);
+                  }}
+                  className="w-full py-2 px-3 bg-amber-50 text-amber-700 border border-amber-200 rounded-xl text-xs font-black hover:bg-amber-100 transition-all"
+                >
+                  Emitir Turma Toda em A4 ({filteredStudents.length} alunos)
+                </button>
+              )}
+
               <div className="relative">
-                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-neutral-400" size={18} />
-                <input 
-                  type="text" 
-                  placeholder="Pesquisar aluno..." 
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" size={16} />
+                <input
+                  type="text"
+                  placeholder="Pesquisar aluno ou BI..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-12 pr-4 py-3 bg-neutral-50 border border-neutral-200 rounded-2xl text-sm font-bold outline-none focus:ring-4 focus:ring-emerald-500/5 focus:border-emerald-500 transition-all"
+                  className="w-full pl-10 pr-3 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
                 />
               </div>
-              <div className="space-y-2 max-h-[400px] overflow-y-auto pr-2">
-                {filteredStudents.map(student => (
-                  <button 
-                    key={student.id}
-                    onClick={() => {
-                      setSelectedStudentId(student.id);
-                      setSidebarTab('details');
-                    }}
-                    className={cn(
-                      "w-full p-4 flex items-center justify-between rounded-2xl transition-all text-left",
-                      selectedStudentId === student.id ? "bg-emerald-50 border-emerald-200 border" : "bg-neutral-50 border-transparent border hover:bg-neutral-100"
-                    )}
-                  >
-                    <div>
-                      <p className="text-sm font-black text-neutral-900">{student.name}</p>
-                      <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-widest">{student.bi}</p>
-                    </div>
-                    {selectedStudentId === student.id && <Check size={18} className="text-emerald-600" />}
-                  </button>
-                ))}
+
+              <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-1">
+                {filteredStudents.map((student) => {
+                  const sCls = classes.find((c) => c.id === student.classId);
+                  return (
+                    <button
+                      key={student.id}
+                      onClick={() => {
+                        setIsBulkMode(false);
+                        setSelectedStudentId(student.id);
+                      }}
+                      className={cn(
+                        'w-full p-3 flex items-center justify-between rounded-xl transition-all text-left border',
+                        !isBulkMode && selectedStudentId === student.id
+                          ? 'bg-emerald-50 border-emerald-200'
+                          : 'bg-neutral-50 border-transparent hover:bg-neutral-100'
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-black text-neutral-900 truncate">{student.name}</p>
+                        <p className="text-[10px] font-bold text-neutral-400 uppercase tracking-wider truncate">
+                          {student.bi} {sCls ? `• ${sCls.name}` : ''}
+                        </p>
+                      </div>
+                      {!isBulkMode && selectedStudentId === student.id && <Check size={16} className="text-emerald-600 shrink-0" />}
+                    </button>
+                  );
+                })}
+                {filteredStudents.length === 0 && (
+                  <p className="text-center py-6 text-xs text-neutral-400 font-bold">Nenhum aluno encontrado.</p>
+                )}
               </div>
             </div>
           )}
 
           {sidebarTab === 'details' && (
-            <div className="space-y-4 max-h-[500px] overflow-y-auto pr-2">
-              <h4 className="text-sm font-black text-neutral-900 tracking-tight uppercase">Parâmetros do Certificado</h4>
-              
-              <div className="space-y-3">
+            <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
+              <h4 className="text-xs font-black text-neutral-900 tracking-tight uppercase">Parâmetros do Certificado</h4>
+              <div>
+                <label className="text-[10px] font-black text-neutral-400 uppercase">Director(a) Geral</label>
+                <input
+                  type="text"
+                  value={certInfo.directorName}
+                  onChange={(e) => setCertInfo((p) => ({ ...p, directorName: e.target.value }))}
+                  className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-black text-neutral-400 uppercase">Subdirector(a) Pedagógico(a)</label>
+                <input
+                  type="text"
+                  value={certInfo.subdirectorName}
+                  onChange={(e) => setCertInfo((p) => ({ ...p, subdirectorName: e.target.value }))}
+                  className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-black text-neutral-400 uppercase">Nome da Instituição</label>
+                <input
+                  type="text"
+                  value={certInfo.schoolName}
+                  onChange={(e) => setCertInfo((p) => ({ ...p, schoolName: e.target.value }))}
+                  className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Director(a) Geral</label>
-                  <input
-                    type="text"
-                    value={certInfo.directorName}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, directorName: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Subdirector(a) Pedagógico</label>
-                  <input
-                    type="text"
-                    value={certInfo.subdirectorName}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, subdirectorName: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Nome da Instituição</label>
-                  <input
-                    type="text"
-                    value={certInfo.schoolName}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, schoolName: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Localização (ex: da Ingombota)</label>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Localização</label>
                   <input
                     type="text"
                     value={certInfo.schoolLocation}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, schoolLocation: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                    onChange={(e) => setCertInfo((p) => ({ ...p, schoolLocation: e.target.value }))}
+                    className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Curso de Habilitação</label>
-                  <input
-                    type="text"
-                    value={certInfo.curso}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, curso: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Termo e Pauta Nº</label>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Termo e Pauta Nº</label>
                   <input
                     type="text"
                     value={certInfo.termoPauta}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, termoPauta: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                    onChange={(e) => setCertInfo((p) => ({ ...p, termoPauta: e.target.value }))}
+                    className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Curso / Área</label>
+                  <input
+                    type="text"
+                    value={certInfo.curso}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, curso: e.target.value }))}
+                    className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Ano Lectivo</label>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Ano Lectivo</label>
                   <input
                     type="text"
                     value={certInfo.anoLectivo}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, anoLectivo: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                    onChange={(e) => setCertInfo((p) => ({ ...p, anoLectivo: e.target.value }))}
+                    className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Natural de</label>
-                    <input
-                      type="text"
-                      value={certInfo.naturalidade}
-                      onChange={(e) => setCertInfo(prev => ({ ...prev, naturalidade: e.target.value }))}
-                      className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Município de</label>
-                    <input
-                      type="text"
-                      value={certInfo.municipio}
-                      onChange={(e) => setCertInfo(prev => ({ ...prev, municipio: e.target.value }))}
-                      className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Província de</label>
-                    <input
-                      type="text"
-                      value={certInfo.provincia}
-                      onChange={(e) => setCertInfo(prev => ({ ...prev, provincia: e.target.value }))}
-                      className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Resultado</label>
-                    <input
-                      type="text"
-                      value={certInfo.resultado}
-                      onChange={(e) => setCertInfo(prev => ({ ...prev, resultado: e.target.value }))}
-                      className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                    />
-                  </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Natural de</label>
+                  <input
+                    type="text"
+                    value={certInfo.naturalidade}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, naturalidade: e.target.value }))}
+                    className="w-full px-2.5 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
                 </div>
                 <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Nome do Pai</label>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Município</label>
+                  <input
+                    type="text"
+                    value={certInfo.municipio}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, municipio: e.target.value }))}
+                    className="w-full px-2.5 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Província</label>
+                  <input
+                    type="text"
+                    value={certInfo.provincia}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, provincia: e.target.value }))}
+                    className="w-full px-2.5 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Nome do Pai</label>
                   <input
                     type="text"
                     value={certInfo.fatherName}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, fatherName: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                    onChange={(e) => setCertInfo((p) => ({ ...p, fatherName: e.target.value }))}
+                    className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Nome da Mãe</label>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Nome da Mãe</label>
                   <input
                     type="text"
                     value={certInfo.motherName}
-                    onChange={(e) => setCertInfo(prev => ({ ...prev, motherName: e.target.value }))}
-                    className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                    onChange={(e) => setCertInfo((p) => ({ ...p, motherName: e.target.value }))}
+                    className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">BI Emitido em</label>
-                    <input
-                      type="text"
-                      value={certInfo.biIssuer}
-                      onChange={(e) => setCertInfo(prev => ({ ...prev, biIssuer: e.target.value }))}
-                      className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Emitido aos</label>
-                    <input
-                      type="text"
-                      value={certInfo.biIssueDate}
-                      onChange={(e) => setCertInfo(prev => ({ ...prev, biIssueDate: e.target.value }))}
-                      className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                    />
-                  </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">BI Emitido</label>
+                  <input
+                    type="text"
+                    value={certInfo.biIssuer}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, biIssuer: e.target.value }))}
+                    className="w-full px-2.5 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Válido até</label>
-                    <input
-                      type="text"
-                      value={certInfo.biValidDate}
-                      onChange={(e) => setCertInfo(prev => ({ ...prev, biValidDate: e.target.value }))}
-                      className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-black text-neutral-400 uppercase tracking-wider">Data de Emissão</label>
-                    <input
-                      type="text"
-                      value={certInfo.dataEmissao}
-                      onChange={(e) => setCertInfo(prev => ({ ...prev, dataEmissao: e.target.value }))}
-                      className="w-full px-4 py-2 mt-1 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
-                    />
-                  </div>
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Aos</label>
+                  <input
+                    type="text"
+                    value={certInfo.biIssueDate}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, biIssueDate: e.target.value }))}
+                    className="w-full px-2.5 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Válido até</label>
+                  <input
+                    type="text"
+                    value={certInfo.biValidDate}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, biValidDate: e.target.value }))}
+                    className="w-full px-2.5 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Resultado (Opcional)</label>
+                  <input
+                    type="text"
+                    placeholder="Automático pela pauta"
+                    value={certInfo.resultadoOverride}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, resultadoOverride: e.target.value }))}
+                    className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-black text-neutral-400 uppercase">Data de Emissão</label>
+                  <input
+                    type="text"
+                    value={certInfo.dataEmissao}
+                    onChange={(e) => setCertInfo((p) => ({ ...p, dataEmissao: e.target.value }))}
+                    className="w-full px-3 py-2 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-xl text-xs font-bold outline-none focus:border-emerald-500"
+                  />
                 </div>
               </div>
             </div>
           )}
 
-          {sidebarTab === 'grades' && selectedStudentId && (
-            <div className="space-y-4 max-h-[500px] overflow-y-auto pr-2">
-              <div className="flex items-center justify-between">
-                <h4 className="text-sm font-black text-neutral-900 tracking-tight uppercase">Classificações do Aluno</h4>
-                <span className="text-[10px] bg-neutral-100 text-neutral-600 px-2 py-1 rounded font-bold">Valores</span>
+          {sidebarTab === 'grades' && activeEntry && (
+            <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-black text-neutral-900 uppercase">Notas Reais ({activeEntry.level})</h4>
+                <button
+                  onClick={resetGradesToSystem}
+                  className="text-[10px] font-black text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg transition-all"
+                >
+                  Sincronizar Pauta
+                </button>
               </div>
-              <p className="text-[10px] text-neutral-400 font-bold leading-normal">Configure as notas oficiais para este certificado A4.</p>
-              
-              <div className="space-y-4 divide-y divide-neutral-100 pt-2">
-                {[
-                  ...officialSubjects.formacaoGeral,
-                  ...officialSubjects.formacaoEspecifica,
-                  ...officialSubjects.opcao
-                ].map((sub, i) => {
-                  const studentGrades = certGrades[selectedStudentId] || {};
-                  const grade = studentGrades[sub.key] || { c10: '--------', c11: '--------', c12: '--------' };
-                  return (
-                    <div key={`${sub.key}-${i}`} className="pt-3 first:pt-0 space-y-2">
-                      <span className="text-xs font-black text-neutral-800 uppercase block">{sub.label}</span>
-                      <div className="grid grid-cols-3 gap-2">
+              <p className="text-[10px] text-neutral-500 leading-relaxed">
+                As classificações abaixo são carregadas automaticamente das notas lançadas para este aluno. Pode ajustar manualmente se necessário.
+              </p>
+
+              <div className="space-y-2.5 divide-y divide-neutral-100 pt-1">
+                {activeEntry.rows.map((r, idx) => (
+                  <div key={`${r.subject}-${idx}`} className="pt-2.5 first:pt-0 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-neutral-900">{r.subject}</span>
+                      <span className="text-[10px] font-bold text-neutral-500">{r.extenso}</span>
+                    </div>
+                    <div className={cn('grid gap-1.5', activeEntry.isExam ? 'grid-cols-5' : 'grid-cols-4')}>
+                      <div>
+                        <label className="text-[8.5px] font-black text-neutral-400 uppercase">1ºT</label>
+                        <input
+                          type="text"
+                          value={r.mt1}
+                          onChange={(e) => updateSubjectGradeOverride(r.subject, 'mt1', e.target.value)}
+                          className="w-full px-1.5 py-1 bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-bold text-center"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[8.5px] font-black text-neutral-400 uppercase">2ºT</label>
+                        <input
+                          type="text"
+                          value={r.mt2}
+                          onChange={(e) => updateSubjectGradeOverride(r.subject, 'mt2', e.target.value)}
+                          className="w-full px-1.5 py-1 bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-bold text-center"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[8.5px] font-black text-neutral-400 uppercase">3ºT</label>
+                        <input
+                          type="text"
+                          value={r.mt3}
+                          onChange={(e) => updateSubjectGradeOverride(r.subject, 'mt3', e.target.value)}
+                          className="w-full px-1.5 py-1 bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-bold text-center"
+                        />
+                      </div>
+                      {activeEntry.isExam && (
                         <div>
-                          <label className="text-[9px] font-black text-neutral-400 uppercase">10ª Classe</label>
+                          <label className="text-[8.5px] font-black text-neutral-400 uppercase">Exame</label>
                           <input
                             type="text"
-                            value={grade.c10}
-                            onChange={(e) => updateGradeValue(sub.key, 'c10', e.target.value)}
-                            className="w-full px-2 py-1.5 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-bold text-center outline-none focus:border-emerald-500"
+                            value={r.exame || '-'}
+                            onChange={(e) => updateSubjectGradeOverride(r.subject, 'exame', e.target.value)}
+                            className="w-full px-1.5 py-1 bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-bold text-center"
                           />
                         </div>
-                        <div>
-                          <label className="text-[9px] font-black text-neutral-400 uppercase">11ª Classe</label>
-                          <input
-                            type="text"
-                            value={grade.c11}
-                            onChange={(e) => updateGradeValue(sub.key, 'c11', e.target.value)}
-                            className="w-full px-2 py-1.5 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-bold text-center outline-none focus:border-emerald-500"
-                          />
-                        </div>
-                        <div>
-                          <label className="text-[9px] font-black text-neutral-400 uppercase">12ª Classe</label>
-                          <input
-                            type="text"
-                            value={grade.c12}
-                            onChange={(e) => updateGradeValue(sub.key, 'c12', e.target.value)}
-                            className="w-full px-2 py-1.5 mt-0.5 bg-neutral-50 border border-neutral-200 rounded-lg text-xs font-bold text-center outline-none focus:border-emerald-500"
-                          />
-                        </div>
+                      )}
+                      <div>
+                        <label className="text-[8.5px] font-black text-emerald-700 uppercase">Final</label>
+                        <input
+                          type="text"
+                          value={r.finalGrade}
+                          onChange={(e) => updateSubjectGradeOverride(r.subject, 'finalGrade', e.target.value)}
+                          className="w-full px-1.5 py-1 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-black text-center text-emerald-900"
+                        />
                       </div>
                     </div>
-                  );
-                })}
+                  </div>
+                ))}
               </div>
             </div>
           )}
         </div>
 
-        <div className="lg:col-span-2 space-y-6">
-          {/* Certificate Style Selector */}
-          <div className="flex items-center justify-between bg-neutral-50 p-4 rounded-2xl">
-            <span className="text-xs font-black text-neutral-500 uppercase tracking-widest">Estilo de Impressão:</span>
-            <div className="flex gap-2">
-              <button 
-                onClick={() => setCertificateStyle('official')}
-                className={cn(
-                  "px-4 py-2 rounded-xl text-xs font-black transition-all",
-                  certificateStyle === 'official' ? "bg-red-600 text-white shadow-sm" : "bg-white text-neutral-600 hover:bg-neutral-100"
-                )}
-              >
-                Modelo Oficial de Angola (A4)
-              </button>
-              <button 
-                onClick={() => setCertificateStyle('custom')}
-                className={cn(
-                  "px-4 py-2 rounded-xl text-xs font-black transition-all",
-                  certificateStyle === 'custom' ? "bg-neutral-900 text-white shadow-sm" : "bg-white text-neutral-600 hover:bg-neutral-100"
-                )}
-              >
-                Modelo Customizado (Paisagem)
-              </button>
+        <div className="lg:col-span-2 space-y-5">
+          {template && (
+            <div className="flex items-center justify-between bg-white p-3.5 rounded-2xl border border-neutral-200 no-print">
+              <span className="text-xs font-black text-neutral-500 uppercase tracking-widest">Formato do Documento:</span>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setCertificateStyle('official')}
+                  className={cn(
+                    'px-4 py-2 rounded-xl text-xs font-black transition-all',
+                    certificateStyle === 'official' ? 'bg-neutral-900 text-white shadow-sm' : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200'
+                  )}
+                >
+                  Folha Branca A4 Oficial
+                </button>
+                <button
+                  onClick={() => setCertificateStyle('custom')}
+                  className={cn(
+                    'px-4 py-2 rounded-xl text-xs font-black transition-all',
+                    certificateStyle === 'custom' ? 'bg-neutral-900 text-white shadow-sm' : 'bg-neutral-100 text-neutral-600 hover:bg-neutral-200'
+                  )}
+                >
+                  Modelo Customizado ({template.name})
+                </button>
+              </div>
             </div>
+          )}
+
+          <div className="bg-emerald-50 border border-emerald-100 rounded-2xl p-3.5 flex items-start gap-3 no-print">
+            <div className="p-2 bg-emerald-600 text-white rounded-xl shrink-0">
+              <Sparkles size={15} />
+            </div>
+            <p className="text-[11px] text-emerald-900 leading-relaxed">
+              <span className="font-black uppercase">Certificado Real em Folha Branca A4:</span> preenchido automaticamente com as disciplinas e notas reais da pauta de cada aluno. Pode clicar directamente em qualquer campo da folha branca para editar antes de imprimir ou baixar em PDF.
+            </p>
           </div>
 
-          {/* Automatic & Direct Editable Hint Banner */}
-          <div className="bg-emerald-50 border border-emerald-100 rounded-[24px] p-4 flex items-start gap-3">
-            <div className="p-2 bg-emerald-500 text-white rounded-xl">
-              <Sparkles size={16} />
-            </div>
-            <div>
-              <p className="text-xs font-black text-emerald-950 uppercase tracking-wide">Certificados Gerados Automaticamente & Editáveis</p>
-              <p className="text-[11px] text-emerald-800 leading-relaxed mt-0.5">
-                Os dados e notas do aluno são <span className="font-bold">preenchidos de forma automática</span> pelo sistema. Para além do formulário lateral, <span className="font-bold">pode clicar em qualquer texto, tabela ou nota diretamente no certificado abaixo para editá-lo</span> livremente antes de imprimir!
-              </p>
-            </div>
-          </div>
-
-          {isBulkMode ? (
-            <div className="space-y-8 print:space-y-0">
-              {bulkIds.map(id => {
-                const student = students.find(s => s.id === id);
-                const sClass = classes.find(c => c.id === student?.classId);
-                if (!student) return null;
-                
-                if (certificateStyle === 'official') {
-                  return (
-                    <div key={id} className="bg-white p-4 rounded-[40px] border border-neutral-200 shadow-sm overflow-x-auto print:p-0 print:border-none print:shadow-none print:break-after-page">
-                      {renderOfficialCertificate(student, sClass)}
-                    </div>
-                  );
-                }
-
-                return (
-                  <div key={id} className="bg-white p-4 rounded-[40px] border border-neutral-200 shadow-sm overflow-hidden print-certificate-target print:p-0 print:border-none print:shadow-none print:break-after-page">
-                    <div 
+          {certificateEntries.length > 0 ? (
+            <div className="overflow-x-auto pb-6 print:overflow-visible print:pb-0">
+              {certificateStyle === 'custom' && template ? (
+                certificateEntries.map((entry, idx) => (
+                  <div
+                    key={entry.student.id}
+                    className={cn(
+                      'bg-white p-4 rounded-2xl border border-neutral-200 shadow-sm overflow-hidden print:p-0 print:border-none print:shadow-none',
+                      idx < certificateEntries.length - 1 ? 'a4-page-break mb-6 print:mb-0' : ''
+                    )}
+                  >
+                    <div
                       className="relative mx-auto"
-                      style={{ 
-                        width: '100%', 
+                      style={{
+                        width: '100%',
                         aspectRatio: '1.414/1',
                         backgroundImage: `url(${template.backgroundImage})`,
                         backgroundSize: 'contain',
                         backgroundRepeat: 'no-repeat',
-                        backgroundPosition: 'center'
+                        backgroundPosition: 'center',
                       }}
                     >
-                      {template.fields.map(field => {
-                        const val = resolveFieldValue(student, sClass, field.type, field.text);
-
-                        return (
-                          <div 
-                            key={field.id}
-                            className="absolute whitespace-nowrap"
-                            style={{ 
-                              left: `${field.x}%`, 
-                              top: `${field.y}%`, 
-                              transform: 'translate(-50%, -50%)',
-                              fontSize: `${field.fontSize}px`,
-                              fontWeight: field.fontWeight,
-                              color: field.color,
-                              fontFamily: 'serif'
-                            }}
-                          >
-                            {val}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            selectedStudentId && (
-              <div className="bg-white p-4 rounded-[40px] border border-neutral-200 shadow-sm overflow-x-auto">
-                {certificateStyle === 'official' ? (
-                  renderOfficialCertificate(selectedStudent, selectedClass)
-                ) : (
-                  <div className="print-certificate-target print:p-0 print:border-none print:shadow-none min-w-[600px]">
-                    <div 
-                      className="relative mx-auto"
-                      style={{ 
-                        width: '100%', 
-                        aspectRatio: '1.414/1',
-                        backgroundImage: `url(${template.backgroundImage})`,
-                        backgroundSize: 'contain',
-                        backgroundRepeat: 'no-repeat',
-                        backgroundPosition: 'center'
-                      }}
-                    >
-                      {template.fields.map(field => (
-                        <div 
+                      {template.fields.map((field) => (
+                        <div
                           key={field.id}
                           className="absolute whitespace-nowrap"
-                          style={{ 
-                            left: `${field.x}%`, 
-                            top: `${field.y}%`, 
+                          style={{
+                            left: `${field.x}%`,
+                            top: `${field.y}%`,
                             transform: 'translate(-50%, -50%)',
                             fontSize: `${field.fontSize}px`,
                             fontWeight: field.fontWeight,
                             color: field.color,
-                            fontFamily: 'serif'
+                            fontFamily: 'serif',
                           }}
                         >
-                          {getFieldValue(field.type, field.text)}
+                          {resolveCustomFieldValue(entry.student, entry.sClass, field.type, field.text)}
                         </div>
                       ))}
                     </div>
                   </div>
-                )}
-              </div>
-            )
-          )}
-          
-          {!selectedStudentId && !isBulkMode && (
-            <div className="p-12 text-center bg-neutral-50 rounded-[32px] border border-dashed border-neutral-200">
-              <p className="text-neutral-400 font-bold uppercase tracking-widest text-xs">Seleccione um aluno para visualizar o certificado</p>
+                ))
+              ) : (
+                certificateEntries.map((entry, idx) => renderOfficialCertificate(entry, idx, certificateEntries.length))
+              )}
+            </div>
+          ) : (
+            <div className="p-12 text-center bg-white rounded-[32px] border border-dashed border-neutral-200 no-print">
+              <p className="text-neutral-400 font-bold uppercase tracking-widest text-xs">
+                Seleccione um aluno na barra lateral para gerar o certificado em folha branca A4.
+              </p>
             </div>
           )}
         </div>
       </div>
-      
-      <style>{`
-        @media print {
-          body * { visibility: hidden; }
-          .print-certificate-target, .print-certificate-target * { visibility: visible; }
-          .print-certificate-target {
-            position: absolute;
-            left: 0;
-            top: 0;
-            width: 210mm;
-            height: 297mm;
-            padding: 14mm !important;
-            box-sizing: border-box !important;
-            border: 12px double #dc2626 !important;
-            background: white !important;
-            margin: 0;
-          }
-          .print-certificate-target .relative {
-            width: 100% !important;
-            height: auto !important;
-            max-width: none !important;
-          }
-        }
-      `}</style>
     </div>
   );
 }

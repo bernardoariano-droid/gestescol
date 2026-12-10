@@ -10,11 +10,13 @@
   @media print {
     @page {
       size: A4 portrait;
-      margin: 10mm;
+      margin: 6mm;
     }
     body, html, #root, .h-screen, [class*="h-screen"], [class*="overflow-hidden"] {
       height: auto !important;
       overflow: visible !important;
+      background: #ffffff !important;
+      background-color: #ffffff !important;
     }
     aside, header, .no-print {
       display: none !important;
@@ -23,12 +25,34 @@
       padding: 0 !important;
       margin: 0 !important;
       overflow: visible !important;
+      background: #ffffff !important;
     }
     .print-only {
       display: block !important;
     }
     body {
-      background: white !important;
+      background: #ffffff !important;
+    }
+    .a4-white-sheet {
+      width: 198mm !important;
+      min-height: 285mm !important;
+      max-width: none !important;
+      margin: 0 auto !important;
+      padding: 10mm 12mm !important;
+      box-shadow: none !important;
+      background: #ffffff !important;
+      background-color: #ffffff !important;
+      color: #111827 !important;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .a4-page-break {
+      page-break-after: always;
+      break-after: page;
+    }
+    .a4-page-break:last-child {
+      page-break-after: auto;
+      break-after: auto;
     }
     * {
       -webkit-print-color-adjust: exact !important;
@@ -230,3 +254,63 @@ html.theme-pink body, html.theme-pink #root {
 .theme-pink .bg-neutral-50\/50, .theme-pink tr.hover\:bg-neutral-50:hover {
   background-color: #fbcfe8 !important;
 }
+
+/* ============================================================
+   FOLHA A4 BRANCA OFICIAL (BOLETINS E CERTIFICADOS)
+   Mantém papel branco #FFFFFF e tinta escura sob qualquer tema
+   ============================================================ */
+.a4-white-sheet,
+html[class*="theme-"] .a4-white-sheet {
+  width: 210mm;
+  min-height: 297mm;
+  max-width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+  background-color: #ffffff !important;
+  color: #111827 !important;
+  box-shadow: 0 12px 35px -8px rgba(15, 23, 42, 0.16);
+  box-sizing: border-box;
+}
+
+html[class*="theme-"] .a4-white-sheet .bg-white {
+  background-color: #ffffff !important;
+}
+
+html[class*="theme-"] .a4-white-sheet .bg-neutral-50,
+html[class*="theme-"] .a4-white-sheet .bg-neutral-50\/50,
+html[class*="theme-"] .a4-white-sheet .bg-neutral-100 {
+  background-color: #f8fafc !important;
+}
+
+html[class*="theme-"] .a4-white-sheet .text-neutral-900,
+html[class*="theme-"] .a4-white-sheet .text-neutral-950,
+html[class*="theme-"] .a4-white-sheet .text-neutral-800 {
+  color: #111827 !important;
+}
+
+html[class*="theme-"] .a4-white-sheet .text-neutral-700,
+html[class*="theme-"] .a4-white-sheet .text-neutral-600 {
+  color: #374151 !important;
+}
+
+html[class*="theme-"] .a4-white-sheet .text-neutral-500,
+html[class*="theme-"] .a4-white-sheet .text-neutral-400 {
+  color: #4b5563 !important;
+}
+
+html[class*="theme-"] .a4-white-sheet .border-neutral-100,
+html[class*="theme-"] .a4-white-sheet .border-neutral-200,
+html[class*="theme-"] .a4-white-sheet .border-neutral-300 {
+  border-color: #cbd5e1 !important;
+}
+
+html[class*="theme-"] .a4-white-sheet .text-rose-600,
+html[class*="theme-"] .a4-white-sheet .text-rose-700 {
+  color: #be123c !important;
+}
+
+html[class*="theme-"] .a4-white-sheet .text-emerald-700,
+html[class*="theme-"] .a4-white-sheet .text-emerald-600 {
+  color: #047857 !important;
+}
+
