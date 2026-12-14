@@ -9,6 +9,32 @@ export type AngolanEducationSubsystem =
   | 'Educação de Adultos'
   | 'Ensino Superior';
 
+export type AcademicYearStatus = 'Activo' | 'Encerrado' | 'Planeado';
+
+export type AcademicYearSummary = {
+  totalStudents: number;
+  approvedCount: number;
+  failedCount: number;
+  graduatedCount: number;
+  skippedCount: number;
+  classesCreatedCount: number;
+  targetNextYear: string;
+  closedAt: string;
+  closedBy: string;
+};
+
+export type AcademicYearRecord = {
+  id: string;
+  schoolId: string;
+  year: string;
+  status: AcademicYearStatus;
+  isBaseline?: boolean;
+  createdAt: string;
+  closedAt?: string;
+  closedBy?: string;
+  summary?: AcademicYearSummary;
+};
+
 export type School = {
   id: string;
   name: string;
@@ -27,6 +53,7 @@ export type School = {
   logoBase64?: string;
   maxClasses?: number;
   subsystems?: AngolanEducationSubsystem[];
+  academicYears?: AcademicYearRecord[];
   subscription?: {
     plan: SubscriptionPlan;
     status: SubscriptionStatus;
@@ -48,6 +75,10 @@ export type Student = {
   enrollmentDate: string;
   schoolId?: string;
   residentialZone?: string;
+  academicYear?: string;
+  originStudentId?: string;
+  previousClassId?: string;
+  promotionResult?: 'Aprovado' | 'Reprovado' | 'Concluído' | 'Desistente' | 'Transferido';
 };
 
 export type Class = {
@@ -61,6 +92,7 @@ export type Class = {
   capacity: number;
   subjects?: string[];
   schoolId?: string;
+  academicYear?: string;
 };
 
 export type Subject = {
@@ -79,6 +111,7 @@ export type Grade = {
   notaExame?: number;
   notaRecurso?: number;
   schoolId?: string;
+  academicYear?: string;
 };
 
 export type AbsenceStatus = 'Injustificada' | 'Justificada';
@@ -99,6 +132,7 @@ export type AbsenceRecord = {
   teacherId?: string;
   teacherName: string;
   schoolId?: string;
+  academicYear?: string;
   createdAt: string;
   updatedAt?: string;
 };
@@ -115,6 +149,7 @@ export type Payment = {
   status: 'Pago' | 'Pendente' | 'Atrasado';
   receiptNumber: string;
   schoolId?: string;
+  academicYear?: string;
 };
 
 export type TeacherAssignment = {
@@ -176,6 +211,7 @@ export type Expense = {
   date: string;
   receiptNumber?: string;
   schoolId?: string;
+  academicYear?: string;
 };
 
 export type Announcement = {

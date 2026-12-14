@@ -674,6 +674,7 @@ export async function pullFromSupabase() {
           : Array.isArray(rawSub?.subsystems)
             ? rawSub.subsystems
             : undefined;
+        const academicYearsVal = Array.isArray(rawSub?.academicYears) ? rawSub.academicYears : undefined;
         return {
           id: s.id,
           name: s.name,
@@ -691,6 +692,7 @@ export async function pullFromSupabase() {
           anoLectivo: s.ano_lectivo,
           maxClasses: typeof maxClassesVal === 'number' && maxClassesVal > 0 ? maxClassesVal : undefined,
           subsystems: subsystemsVal,
+          academicYears: academicYearsVal,
           subscription: rawSub ? {
             plan: rawSub.plan || 'Mensal',
             status: rawSub.status || 'Activa',
@@ -708,7 +710,8 @@ export async function pullFromSupabase() {
         room: c.room,
         capacity: c.capacity,
         subjects: Array.isArray(c.subjects) ? c.subjects : [],
-        schoolId: c.school_id || 's1'
+        schoolId: c.school_id || 's1',
+        academicYear: c.academic_year || undefined
       })),
       students: alunos.map((s: any) => ({
         id: s.id,
@@ -722,7 +725,8 @@ export async function pullFromSupabase() {
         enrollmentStatus: s.enrollment_status || 'Matriculado',
         enrollmentDate: s.enrollment_date || '',
         schoolId: s.school_id || 's1',
-        residentialZone: s.residential_zone || ''
+        residentialZone: s.residential_zone || '',
+        academicYear: s.academic_year || undefined
       })),
       teachers: professores.map((t: any) => ({
         id: t.id,
@@ -1255,7 +1259,7 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
     }
     case 'CRIAR_ESCOLA':
     case 'ACTUALIZAR_ESCOLA': {
-      const mergedSubscription = (data.subscription || data.maxClasses || (Array.isArray(data.subsystems) && data.subsystems.length > 0))
+      const mergedSubscription = (data.subscription || data.maxClasses || (Array.isArray(data.subsystems) && data.subsystems.length > 0) || (Array.isArray(data.academicYears) && data.academicYears.length > 0))
         ? {
             ...(data.subscription || {
               plan: 'Mensal',
@@ -1264,7 +1268,8 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
               endDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
             }),
             maxClasses: typeof data.maxClasses === 'number' && data.maxClasses > 0 ? data.maxClasses : null,
-            subsystems: Array.isArray(data.subsystems) && data.subsystems.length > 0 ? data.subsystems : null
+            subsystems: Array.isArray(data.subsystems) && data.subsystems.length > 0 ? data.subsystems : null,
+            academicYears: Array.isArray(data.academicYears) && data.academicYears.length > 0 ? data.academicYears : null
           }
         : null;
       const payload = {

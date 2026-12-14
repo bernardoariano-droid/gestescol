@@ -102,7 +102,7 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
-import { Student, Class, Teacher, Payment, Grade, CertificateTemplate, TeacherAssignment, SystemUser, Expense, School, Announcement, AuditLog, AbsenceRecord, AngolanEducationSubsystem } from './types';
+import { Student, Class, Teacher, Payment, Grade, CertificateTemplate, TeacherAssignment, SystemUser, Expense, School, Announcement, AuditLog, AbsenceRecord, AngolanEducationSubsystem, AcademicYearRecord } from './types';
 import { authService } from './auth';
 import { pushItemToSupabase, pushItemToSupabaseWithRetry, validateAndCleanSyncQueue, pullFromSupabase, SUPABASE_SQL_SCHEMA, testConnection, clearAllSupabaseData, performFullBackup, SUPABASE_URL, supabase, sendStudentEnrollmentToBackend, sendBulkStudentsToBackend, sendGradesToBackend, fetchAbsencesFromSupabase, upsertAbsenceToSupabase, deleteAbsenceFromSupabase } from './supabase';
 import { INITIAL_STUDENTS, INITIAL_CLASSES, INITIAL_TEACHERS, INITIAL_PAYMENTS, MONTHS, INITIAL_USERS, INITIAL_EXPENSES, INITIAL_SCHOOLS, ANGOLA_INSIGNIA_URL, ANGOLA_INSIGNIA_FALLBACK, ANGOLA_EDUCATION_SUBSYSTEMS, getLevelsForSubsystems, getCoursesForSubsystems, inferClassSubsystem } from './constants';
@@ -117,6 +117,18 @@ import {
   CertificatePdfEntry,
   CertificatePdfRow,
 } from './a4Documents';
+import {
+  applyAcademicYearIndexToPulledData,
+  executeYearRollover,
+  getSchoolAcademicYears,
+  getSchoolBaselineYear,
+  loadAcademicYearIndex,
+  makeGradeYearKey,
+  registerAcademicYearEntities,
+  setBaselineYearForSchool,
+  YearRolloverPreview,
+} from './academicYears';
+import { AcademicYearManagerPanel } from './AcademicYearPanel';
 
 // Utility for tailwind classes
 function cn(...inputs: ClassValue[]) {
@@ -1124,6 +1136,14 @@ export default function App() {
     if (!saved || saved === 's1') return 'all';
     return saved;
   });
+  const [selectedAcademicYearBySchool, setSelectedAcademicYearBySchool] = useState<Record<string, string>>(() => {
+    try {
+      const saved = localStorage.getItem('edugest_selected_academic_year_by_school');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => {
     const saved = localStorage.getItem('edugest_audit_logs');
@@ -1253,6 +1273,19 @@ export default function App() {
     try {
       const cloudData = await pullFromSupabase();
       if (cloudData) {
+        const enriched = applyAcademicYearIndexToPulledData({
+          classes: cloudData.classes,
+          students: cloudData.students,
+          grades: cloudData.grades,
+          payments: cloudData.payments,
+          expenses: cloudData.expenses,
+          schools: cloudData.schools,
+          localClasses: classes,
+          localStudents: students,
+          localGrades: grades,
+          localPayments: payments,
+          localExpenses: expenses,
+        });
         const syncSlice = <T,>(key: string, next: T[] | undefined, setter: React.Dispatch<React.SetStateAction<T[]>>) => {
           if (!Array.isArray(next)) return;
           const nextJson = JSON.stringify(next);
@@ -1262,12 +1295,12 @@ export default function App() {
           }
         };
         syncSlice('edugest_schools', cloudData.schools, setSchools);
-        syncSlice('edugest_classes', cloudData.classes, setClasses);
-        syncSlice('edugest_students', cloudData.students, setStudents);
+        syncSlice('edugest_classes', enriched.classes, setClasses);
+        syncSlice('edugest_students', enriched.students, setStudents);
         syncSlice('edugest_teachers', cloudData.teachers, setTeachers);
-        syncSlice('edugest_grades', cloudData.grades, setGrades);
-        syncSlice('edugest_payments', cloudData.payments, setPayments);
-        syncSlice('edugest_expenses', cloudData.expenses, setExpenses);
+        syncSlice('edugest_grades', enriched.grades, setGrades);
+        syncSlice('edugest_payments', enriched.payments, setPayments);
+        syncSlice('edugest_expenses', enriched.expenses, setExpenses);
         syncSlice('edugest_users', cloudData.users, setUsers);
         syncSlice('edugest_announcements', cloudData.announcements, setAnnouncements);
         syncSlice('edugest_audit_logs', cloudData.auditLogs, setAuditLogs);
@@ -1666,13 +1699,27 @@ export default function App() {
         return;
       }
       
+      const enriched = applyAcademicYearIndexToPulledData({
+        classes: cloudData.classes,
+        students: cloudData.students,
+        grades: cloudData.grades,
+        payments: cloudData.payments,
+        expenses: cloudData.expenses,
+        schools: cloudData.schools,
+        localClasses: classes,
+        localStudents: students,
+        localGrades: grades,
+        localPayments: payments,
+        localExpenses: expenses,
+      });
+
       if (cloudData.schools.length > 0) setSchools(cloudData.schools);
-      if (cloudData.classes.length > 0) setClasses(cloudData.classes);
-      if (cloudData.students.length > 0) setStudents(cloudData.students);
+      if (enriched.classes && enriched.classes.length > 0) setClasses(enriched.classes);
+      if (enriched.students && enriched.students.length > 0) setStudents(enriched.students);
       if (cloudData.teachers.length > 0) setTeachers(cloudData.teachers);
-      if (cloudData.grades.length > 0) setGrades(cloudData.grades);
-      if (cloudData.payments.length > 0) setPayments(cloudData.payments);
-      if (cloudData.expenses.length > 0) setExpenses(cloudData.expenses);
+      if (enriched.grades && enriched.grades.length > 0) setGrades(enriched.grades);
+      if (enriched.payments && enriched.payments.length > 0) setPayments(enriched.payments);
+      if (enriched.expenses && enriched.expenses.length > 0) setExpenses(enriched.expenses);
       if (cloudData.users.length > 0) setUsers(cloudData.users);
       if (cloudData.announcements.length > 0) setAnnouncements(cloudData.announcements);
       if (cloudData.auditLogs.length > 0) setAuditLogs(cloudData.auditLogs);
@@ -1927,12 +1974,345 @@ export default function App() {
     if (currentSchoolId === 'all') return schools.find(s => s.id === 's_2ts520h0z') || schools[0];
     return schools.find(s => s.id === currentSchoolId) || schools[0];
   }, [schools, currentSchoolId]);
-  
+
+  useEffect(() => {
+    schools.forEach((sc) => {
+      setBaselineYearForSchool(sc.id, sc.anoLectivo || '2023/2024');
+    });
+  }, [schools]);
+
+  const activeSchoolKey = currentSchoolId !== 'all' ? currentSchoolId : (currentSchool?.id || 's1');
+
+  const schoolAcademicYears = useMemo(
+    () => getSchoolAcademicYears(currentSchool, classes, students, schoolSettings.anoLectivo || '2023/2024'),
+    [currentSchool, classes, students, schoolSettings.anoLectivo]
+  );
+
+  const activeAcademicYear = useMemo(() => {
+    const manual = selectedAcademicYearBySchool[activeSchoolKey];
+    if (manual && schoolAcademicYears.some((y) => y.year === manual)) {
+      return manual;
+    }
+    const activeFromList = schoolAcademicYears.find((y) => y.status === 'Activo')?.year;
+    return currentSchool?.anoLectivo || activeFromList || schoolSettings.anoLectivo || '2023/2024';
+  }, [selectedAcademicYearBySchool, activeSchoolKey, schoolAcademicYears, currentSchool, schoolSettings.anoLectivo]);
+
+  const activeYearRecord = useMemo(
+    () => schoolAcademicYears.find((y) => y.year === activeAcademicYear),
+    [schoolAcademicYears, activeAcademicYear]
+  );
+
+  const schoolBaselineYearMap = useMemo(() => {
+    const map = new Map<string, string>();
+    schools.forEach((sc) => {
+      map.set(sc.id, getSchoolBaselineYear(sc, sc.anoLectivo || '2023/2024'));
+    });
+    return map;
+  }, [schools]);
+
+  const storedYearIndex = useMemo(
+    () => loadAcademicYearIndex(),
+    [classes, students, grades, payments, expenses, absences, schools, activeAcademicYear]
+  );
+
+  const classYearById = useMemo(() => {
+    const map = new Map<string, string>();
+    classes.forEach((c) => {
+      const yr = c.academicYear || storedYearIndex.classes[c.id] || schoolBaselineYearMap.get(c.schoolId || 's1') || '2023/2024';
+      map.set(c.id, yr);
+    });
+    return map;
+  }, [classes, storedYearIndex, schoolBaselineYearMap]);
+
+  const resolveClassYear = useCallback(
+    (c: Class) => classYearById.get(c.id) || c.academicYear || storedYearIndex.classes[c.id] || schoolBaselineYearMap.get(c.schoolId || 's1') || '2023/2024',
+    [classYearById, storedYearIndex, schoolBaselineYearMap]
+  );
+
+  const studentYearById = useMemo(() => {
+    const map = new Map<string, string>();
+    students.forEach((s) => {
+      const yr =
+        s.academicYear ||
+        storedYearIndex.students[s.id] ||
+        (s.classId ? classYearById.get(s.classId) : undefined) ||
+        schoolBaselineYearMap.get(s.schoolId || 's1') ||
+        '2023/2024';
+      map.set(s.id, yr);
+    });
+    return map;
+  }, [students, storedYearIndex, classYearById, schoolBaselineYearMap]);
+
+  const resolveStudentYear = useCallback(
+    (s: Student) =>
+      studentYearById.get(s.id) ||
+      s.academicYear ||
+      storedYearIndex.students[s.id] ||
+      (s.classId ? classYearById.get(s.classId) : undefined) ||
+      schoolBaselineYearMap.get(s.schoolId || 's1') ||
+      '2023/2024',
+    [studentYearById, storedYearIndex, classYearById, schoolBaselineYearMap]
+  );
+
+  const resolveGradeYear = useCallback(
+    (g: Grade) =>
+      g.academicYear ||
+      storedYearIndex.grades[makeGradeYearKey(g)] ||
+      studentYearById.get(g.studentId) ||
+      schoolBaselineYearMap.get(g.schoolId || 's1') ||
+      '2023/2024',
+    [storedYearIndex, studentYearById, schoolBaselineYearMap]
+  );
+
+  const resolvePaymentYear = useCallback(
+    (p: Payment) =>
+      p.academicYear ||
+      storedYearIndex.payments[p.id] ||
+      studentYearById.get(p.studentId) ||
+      schoolBaselineYearMap.get(p.schoolId || 's1') ||
+      '2023/2024',
+    [storedYearIndex, studentYearById, schoolBaselineYearMap]
+  );
+
+  const resolveExpenseYear = useCallback(
+    (e: Expense) =>
+      e.academicYear ||
+      storedYearIndex.expenses[e.id] ||
+      schoolBaselineYearMap.get(e.schoolId || 's1') ||
+      '2023/2024',
+    [storedYearIndex, schoolBaselineYearMap]
+  );
+
+  const resolveAbsenceYear = useCallback(
+    (a: AbsenceRecord) =>
+      a.academicYear ||
+      storedYearIndex.absences[a.id] ||
+      studentYearById.get(a.studentId) ||
+      (a.classId ? classYearById.get(a.classId) : undefined) ||
+      schoolBaselineYearMap.get(a.schoolId || 's1') ||
+      '2023/2024',
+    [storedYearIndex, studentYearById, classYearById, schoolBaselineYearMap]
+  );
+
+  const handleSelectAcademicYear = useCallback(
+    (year: string) => {
+      setSelectedAcademicYearBySchool((prev) => {
+        const next = { ...prev, [activeSchoolKey]: year };
+        try {
+          localStorage.setItem('edugest_selected_academic_year_by_school', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setSchoolSettings((prev) => ({ ...prev, anoLectivo: year }));
+      showToast(`Ano lectivo alterado para ${year}`, 'info');
+    },
+    [activeSchoolKey]
+  );
+
+  const handleCreateAcademicYear = useCallback(
+    (newYear: string, activateImmediately: boolean) => {
+      const targetSchool = currentSchool || schools[0];
+      if (!targetSchool) return;
+      const trimmed = newYear.trim();
+      if (!trimmed) return;
+
+      const existing = getSchoolAcademicYears(targetSchool, classes, students, activeAcademicYear);
+      if (existing.some((y) => y.year === trimmed)) {
+        if (activateImmediately) handleSelectAcademicYear(trimmed);
+        showToast(`O ano lectivo ${trimmed} já existe nesta escola.`, 'info');
+        return;
+      }
+
+      const baseline = getSchoolBaselineYear(targetSchool, targetSchool.anoLectivo || activeAcademicYear);
+      const nowIso = new Date().toISOString();
+
+      // Tag any untagged school items into baseline year before introducing a new year
+      setClasses((prev) =>
+        prev.map((c) => ((c.schoolId || 's1') === targetSchool.id && !c.academicYear ? { ...c, academicYear: baseline } : c))
+      );
+      setStudents((prev) =>
+        prev.map((s) => ((s.schoolId || 's1') === targetSchool.id && !s.academicYear ? { ...s, academicYear: baseline } : s))
+      );
+
+      const newStatus: AcademicYearRecord['status'] = activateImmediately ? 'Activo' : 'Planeado';
+      const nextRecords: AcademicYearRecord[] = [
+        ...existing.map((y) =>
+          activateImmediately && y.status === 'Activo' ? { ...y, status: 'Planeado' as const } : y
+        ),
+        {
+          id: `${targetSchool.id}::${trimmed}`,
+          schoolId: targetSchool.id,
+          year: trimmed,
+          status: newStatus,
+          createdAt: nowIso,
+        },
+      ].sort((a, b) => b.year.localeCompare(a.year));
+
+      const updatedSchool: School = {
+        ...targetSchool,
+        anoLectivo: activateImmediately ? trimmed : targetSchool.anoLectivo,
+        academicYears: nextRecords,
+      };
+      const updatedSchools = schools.map((s) => (s.id === targetSchool.id ? updatedSchool : s));
+      setSchools(updatedSchools);
+      localStorage.setItem('edugest_schools', JSON.stringify(updatedSchools));
+      queueSyncAction('ACTUALIZAR_ESCOLA', `Criação do ano lectivo ${trimmed} em "${targetSchool.name}"`, updatedSchool);
+
+      if (activateImmediately) {
+        handleSelectAcademicYear(trimmed);
+      }
+      showToast(`Ano lectivo ${trimmed} criado com sucesso!`, 'success');
+    },
+    [currentSchool, schools, classes, students, activeAcademicYear, handleSelectAcademicYear]
+  );
+
+  const handleConfirmYearRollover = useCallback(
+    (preview: YearRolloverPreview) => {
+      const targetSchool = schools.find((s) => s.id === preview.schoolId) || currentSchool || schools[0];
+      if (!targetSchool) return;
+
+      const allExistingStudentIds = new Set(students.map((s) => s.id));
+      const { createdClasses, createdStudents, closingStudentUpdatesById, updatedAcademicYears } = executeYearRollover({
+        preview,
+        school: targetSchool,
+        closedByName: currentUser?.name || 'Administrador',
+        allExistingStudentIds,
+      });
+
+      const closingYr = preview.closingYear;
+
+      // 1. Freeze/stamp closing year records so they never mix with the new academic year
+      setClasses((prev) => {
+        const stamped = prev.map((c) => {
+          if ((c.schoolId || 's1') === targetSchool.id && !c.academicYear && resolveClassYear(c) === closingYr) {
+            return { ...c, academicYear: closingYr };
+          }
+          return c;
+        });
+        return [...stamped, ...createdClasses];
+      });
+
+      setStudents((prev) => {
+        const updated = prev.map((s) => {
+          const closingUpdate = closingStudentUpdatesById.get(s.id);
+          if (closingUpdate) return closingUpdate;
+          if ((s.schoolId || 's1') === targetSchool.id && !s.academicYear && resolveStudentYear(s) === closingYr) {
+            return { ...s, academicYear: closingYr };
+          }
+          return s;
+        });
+        return [...updated, ...createdStudents];
+      });
+
+      setGrades((prev) =>
+        prev.map((g) =>
+          (g.schoolId || 's1') === targetSchool.id && !g.academicYear && resolveGradeYear(g) === closingYr
+            ? { ...g, academicYear: closingYr }
+            : g
+        )
+      );
+      setPayments((prev) =>
+        prev.map((p) =>
+          (p.schoolId || 's1') === targetSchool.id && !p.academicYear && resolvePaymentYear(p) === closingYr
+            ? { ...p, academicYear: closingYr }
+            : p
+        )
+      );
+      setExpenses((prev) =>
+        prev.map((e) =>
+          (e.schoolId || 's1') === targetSchool.id && !e.academicYear && resolveExpenseYear(e) === closingYr
+            ? { ...e, academicYear: closingYr }
+            : e
+        )
+      );
+      setAbsences((prev) =>
+        prev.map((a) =>
+          (a.schoolId || 's1') === targetSchool.id && !a.academicYear && resolveAbsenceYear(a) === closingYr
+            ? { ...a, academicYear: closingYr }
+            : a
+        )
+      );
+
+      // Persist year mapping index so Supabase pulls preserve exact year separation
+      registerAcademicYearEntities({
+        classes: [
+          ...Array.from(classes.filter((c) => (c.schoolId || 's1') === targetSchool.id && resolveClassYear(c) === closingYr)).map((c) => ({
+            id: c.id,
+            academicYear: closingYr,
+          })),
+          ...createdClasses,
+        ],
+        students: [
+          ...Array.from(closingStudentUpdatesById.values()),
+          ...createdStudents,
+        ],
+      });
+
+      const updatedSchool: School = {
+        ...targetSchool,
+        anoLectivo: preview.targetNextYear,
+        academicYears: updatedAcademicYears,
+      };
+      const updatedSchools = schools.map((s) => (s.id === targetSchool.id ? updatedSchool : s));
+      setSchools(updatedSchools);
+      localStorage.setItem('edugest_schools', JSON.stringify(updatedSchools));
+
+      // Switch active year to the newly opened year
+      setSelectedAcademicYearBySchool((prev) => {
+        const next = { ...prev, [targetSchool.id]: preview.targetNextYear };
+        try {
+          localStorage.setItem('edugest_selected_academic_year_by_school', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setSchoolSettings((prev) => ({ ...prev, anoLectivo: preview.targetNextYear }));
+
+      // Sync changes to Supabase
+      queueSyncAction('ACTUALIZAR_ESCOLA', `Encerramento de ${closingYr} e abertura de ${preview.targetNextYear}`, updatedSchool);
+      createdClasses.forEach((cls) => {
+        queueSyncAction('CRIAR_TURMA', `Turma "${cls.name}" criada na transição para ${preview.targetNextYear}`, cls);
+      });
+      if (createdStudents.length > 0) {
+        queueSyncAction(
+          'IMPORTAR_ALUNOS',
+          `Transição de ${createdStudents.length} aluno(s) para ${preview.targetNextYear}`,
+          createdStudents
+        );
+      }
+
+      logAuditEvent(
+        'Encerrar Ano Lectivo',
+        `Encerrou ${closingYr} e iniciou ${preview.targetNextYear}: ${preview.counts.approvedCount} aprovados (subiram de classe), ${preview.counts.failedCount} reprovados (mesma classe), ${preview.counts.graduatedCount} concluintes.`
+      );
+      showToast(
+        `Ano lectivo ${closingYr} encerrado! ${preview.counts.approvedCount} aprovados transitaram para a classe posterior e ${preview.counts.failedCount} reprovados permanecem nas mesmas classes em ${preview.targetNextYear}.`,
+        'success'
+      );
+    },
+    [
+      schools,
+      currentSchool,
+      students,
+      classes,
+      currentUser,
+      resolveClassYear,
+      resolveStudentYear,
+      resolveGradeYear,
+      resolvePaymentYear,
+      resolveExpenseYear,
+      resolveAbsenceYear,
+    ]
+  );
+
   // Acesso 100% ilimitado sem qualquer restrição de licença ou assinatura para todos os utilizadores
   const hasActiveSubscription = true;
   const showSubscriptionAlert = false;
 
-  // Sync schoolSettings with the active school when it changes
+  // Sync schoolSettings with the active school & active academic year when either changes
   useEffect(() => {
     if (currentSchool) {
       setSchoolSettings(prev => ({
@@ -1942,49 +2322,51 @@ export default function App() {
         administracaoMunicipal: currentSchool.administracaoMunicipal || 'Administração Municipal',
         direccaoMunicipal: currentSchool.direccaoMunicipal || 'Direcção Municipal da Educação',
         nomeEscola: currentSchool.name,
-        anoLectivo: currentSchool.anoLectivo || '2023/2024',
+        anoLectivo: activeAcademicYear || currentSchool.anoLectivo || '2023/2024',
         directorName: currentSchool.directorName || '',
         subdirectorName: currentSchool.subdirectorName || '',
         logoBase64: currentSchool.logoBase64 || prev.logoBase64
       }));
     }
-  }, [currentSchool]);
+  }, [currentSchool, activeAcademicYear]);
 
   const isSingleSchool = schools.length <= 1;
 
-  // 1. Alunos: Administradores só vêem a sua escola; Professores só vêem turmas atribuídas
+  // 1. Alunos: Isolados por Escola e Ano Lectivo Activo
   const filteredStudents = useMemo(() => {
+    const yearFiltered = students.filter(s => resolveStudentYear(s) === activeAcademicYear);
     if (currentUser?.role === 'Professor') {
       const assigned = currentUser.assignedClassIds || [];
       if (assigned.length === 0) return [];
-      return students.filter(s => s.classId && assigned.includes(s.classId));
+      return yearFiltered.filter(s => s.classId && assigned.includes(s.classId));
     }
     if (currentUser?.role !== 'Super-Administrador') {
       const targetSchool = currentUser?.schoolId || currentSchoolId;
-      return students.filter(s => (s.schoolId || 's1') === targetSchool);
+      return yearFiltered.filter(s => (s.schoolId || 's1') === targetSchool);
     }
     if (!currentSchoolId || currentSchoolId === 'all') {
-      return students;
+      return yearFiltered;
     }
-    return students.filter(s => (s.schoolId || 's1') === currentSchoolId);
-  }, [students, currentSchoolId, currentUser]);
+    return yearFiltered.filter(s => (s.schoolId || 's1') === currentSchoolId);
+  }, [students, currentSchoolId, currentUser, resolveStudentYear, activeAcademicYear]);
 
-  // 2. Turmas: Administradores só vêem a sua escola; Professores só vêem turmas atribuídas
+  // 2. Turmas: Isoladas por Escola e Ano Lectivo Activo
   const filteredClasses = useMemo(() => {
+    const yearFiltered = classes.filter(c => resolveClassYear(c) === activeAcademicYear);
     if (currentUser?.role === 'Professor') {
       const assigned = currentUser.assignedClassIds || [];
       if (assigned.length === 0) return [];
-      return classes.filter(c => assigned.includes(c.id));
+      return yearFiltered.filter(c => assigned.includes(c.id));
     }
     if (currentUser?.role !== 'Super-Administrador') {
       const targetSchool = currentUser?.schoolId || currentSchoolId;
-      return classes.filter(c => (c.schoolId || 's1') === targetSchool);
+      return yearFiltered.filter(c => (c.schoolId || 's1') === targetSchool);
     }
     if (!currentSchoolId || currentSchoolId === 'all') {
-      return classes;
+      return yearFiltered;
     }
-    return classes.filter(c => (c.schoolId || 's1') === currentSchoolId);
-  }, [classes, currentSchoolId, currentUser]);
+    return yearFiltered.filter(c => (c.schoolId || 's1') === currentSchoolId);
+  }, [classes, currentSchoolId, currentUser, resolveClassYear, activeAcademicYear]);
 
   // 3. Professores: Administradores só vêem da sua escola; Professor vê a si próprio
   const filteredTeachers = useMemo(() => {
@@ -1999,45 +2381,48 @@ export default function App() {
     return teachers.filter(t => (t.schoolId || 's1') === currentSchoolId);
   }, [teachers, currentSchoolId, currentUser]);
 
-  // 4. Pagamentos: Apenas administradores da sua escola; Professores não vêem finanças
+  // 4. Pagamentos: Isolados por Escola e Ano Lectivo Activo
   const filteredPayments = useMemo(() => {
     if (currentUser?.role === 'Professor') return [];
+    const yearFiltered = payments.filter(p => resolvePaymentYear(p) === activeAcademicYear);
     if (currentUser?.role !== 'Super-Administrador') {
       const targetSchool = currentUser?.schoolId || currentSchoolId;
-      return payments.filter(p => (p.schoolId || 's1') === targetSchool);
+      return yearFiltered.filter(p => (p.schoolId || 's1') === targetSchool);
     }
-    if (!currentSchoolId || currentSchoolId === 'all') return payments;
-    return payments.filter(p => (p.schoolId || 's1') === currentSchoolId);
-  }, [payments, currentSchoolId, currentUser]);
+    if (!currentSchoolId || currentSchoolId === 'all') return yearFiltered;
+    return yearFiltered.filter(p => (p.schoolId || 's1') === currentSchoolId);
+  }, [payments, currentSchoolId, currentUser, resolvePaymentYear, activeAcademicYear]);
 
-  // 5. Despesas: Apenas administradores da sua escola
+  // 5. Despesas: Isoladas por Escola e Ano Lectivo Activo
   const filteredExpenses = useMemo(() => {
     if (currentUser?.role === 'Professor') return [];
+    const yearFiltered = expenses.filter(e => resolveExpenseYear(e) === activeAcademicYear);
     if (currentUser?.role !== 'Super-Administrador') {
       const targetSchool = currentUser?.schoolId || currentSchoolId;
-      return expenses.filter(e => (e.schoolId || 's1') === targetSchool);
+      return yearFiltered.filter(e => (e.schoolId || 's1') === targetSchool);
     }
-    if (!currentSchoolId || currentSchoolId === 'all') return expenses;
-    return expenses.filter(e => (e.schoolId || 's1') === currentSchoolId);
-  }, [expenses, currentSchoolId, currentUser]);
+    if (!currentSchoolId || currentSchoolId === 'all') return yearFiltered;
+    return yearFiltered.filter(e => (e.schoolId || 's1') === currentSchoolId);
+  }, [expenses, currentSchoolId, currentUser, resolveExpenseYear, activeAcademicYear]);
 
-  // 6. Notas: Professor só notas das suas turmas; Administrador da sua escola
+  // 6. Notas: Isoladas por Escola e Ano Lectivo Activo
   const filteredGrades = useMemo(() => {
+    const yearFiltered = grades.filter(g => resolveGradeYear(g) === activeAcademicYear);
     if (currentUser?.role === 'Professor') {
       const assigned = currentUser.assignedClassIds || [];
       if (assigned.length === 0) return [];
       const assignedStudentIds = new Set(
-        students.filter(s => s.classId && assigned.includes(s.classId)).map(s => s.id)
+        filteredStudents.filter(s => s.classId && assigned.includes(s.classId)).map(s => s.id)
       );
-      return grades.filter(g => assignedStudentIds.has(g.studentId));
+      return yearFiltered.filter(g => assignedStudentIds.has(g.studentId));
     }
     if (currentUser?.role !== 'Super-Administrador') {
       const targetSchool = currentUser?.schoolId || currentSchoolId;
-      return grades.filter(g => (g.schoolId || 's1') === targetSchool);
+      return yearFiltered.filter(g => (g.schoolId || 's1') === targetSchool);
     }
-    if (!currentSchoolId || currentSchoolId === 'all') return grades;
-    return grades.filter(g => (g.schoolId || 's1') === currentSchoolId);
-  }, [grades, students, currentSchoolId, currentUser]);
+    if (!currentSchoolId || currentSchoolId === 'all') return yearFiltered;
+    return yearFiltered.filter(g => (g.schoolId || 's1') === currentSchoolId);
+  }, [grades, filteredStudents, currentSchoolId, currentUser, resolveGradeYear, activeAcademicYear]);
 
   // 6.1. Faltas Diárias: Professor vê turmas atribuídas; Administrador vê toda a escola (somente leitura)
   useEffect(() => {
@@ -2045,16 +2430,18 @@ export default function App() {
     fetchAbsencesFromSupabase(currentSchoolId).then((cloudAbsences) => {
       if (!active || !cloudAbsences || cloudAbsences.length === 0) return;
       setAbsences((prev) => {
+        const yearIdx = loadAcademicYearIndex();
         const map = new Map<string, AbsenceRecord>();
         prev.forEach((a) => map.set(a.id, a));
         cloudAbsences.forEach((ca) => {
           const existing = map.get(ca.id);
+          const preservedYear = ca.academicYear || yearIdx.absences[ca.id] || existing?.academicYear;
           if (!existing) {
-            map.set(ca.id, ca);
+            map.set(ca.id, { ...ca, academicYear: preservedYear });
           } else {
             const cTime = ca.updatedAt || ca.createdAt || '';
             const lTime = existing.updatedAt || existing.createdAt || '';
-            if (cTime >= lTime) map.set(ca.id, ca);
+            if (cTime >= lTime) map.set(ca.id, { ...ca, academicYear: preservedYear });
           }
         });
         const merged = Array.from(map.values());
@@ -2072,19 +2459,20 @@ export default function App() {
   }, [currentSchoolId]);
 
   const filteredAbsences = useMemo(() => {
+    const yearFiltered = absences.filter((a) => resolveAbsenceYear(a) === activeAcademicYear);
     if (currentUser?.role === 'Professor') {
       const assigned = new Set<string>(currentUser.assignedClassIds || []);
       (currentUser.assignments || []).forEach((a) => assigned.add(a.classId));
       if (assigned.size === 0) return [];
-      return absences.filter((a) => assigned.has(a.classId));
+      return yearFiltered.filter((a) => assigned.has(a.classId));
     }
     if (currentUser?.role !== 'Super-Administrador') {
       const targetSchool = currentUser?.schoolId || currentSchoolId;
-      return absences.filter((a) => (a.schoolId || 's1') === targetSchool);
+      return yearFiltered.filter((a) => (a.schoolId || 's1') === targetSchool);
     }
-    if (!currentSchoolId || currentSchoolId === 'all') return absences;
-    return absences.filter((a) => (a.schoolId || 's1') === currentSchoolId);
-  }, [absences, currentSchoolId, currentUser]);
+    if (!currentSchoolId || currentSchoolId === 'all') return yearFiltered;
+    return yearFiltered.filter((a) => (a.schoolId || 's1') === currentSchoolId);
+  }, [absences, currentSchoolId, currentUser, resolveAbsenceYear, activeAcademicYear]);
 
   // 7. Modelos: da escola do utilizador
   const filteredTemplates = useMemo(() => {
@@ -2397,7 +2785,12 @@ export default function App() {
       currentUser?.schoolId ||
       schools[0]?.id ||
       's1';
-    const normalized: AbsenceRecord = { ...record, schoolId: targetSchoolId };
+    const normalized: AbsenceRecord = {
+      ...record,
+      schoolId: targetSchoolId,
+      academicYear: record.academicYear || activeAcademicYear,
+    };
+    registerAcademicYearEntities({ absences: [normalized] });
 
     const prevExisting = absences.find((item) => item.id === normalized.id);
     const actionLabel = prevExisting
@@ -2565,11 +2958,13 @@ export default function App() {
     showToast('Lista de turmas actualizada');
   };
   const onUpdateGrades = (newGrades: Grade[]) => {
-    const targetSchoolId = currentSchoolId || (currentUser?.schoolId) || (schools[0]?.id || 's1');
+    const targetSchoolId = (currentSchoolId !== 'all' ? currentSchoolId : undefined) || (currentUser?.schoolId) || (schools[0]?.id || 's1');
     const withSchoolId = newGrades.map(g => ({ 
       ...g, 
-      schoolId: g.schoolId || targetSchoolId 
+      schoolId: g.schoolId || targetSchoolId,
+      academicYear: g.academicYear || activeAcademicYear
     }));
+    registerAcademicYearEntities({ grades: withSchoolId });
 
     setGrades(prevGrades => {
       const updatedMap = new Map<string, Grade>();
@@ -2878,7 +3273,7 @@ export default function App() {
     { id: 'backup', label: 'Backup do Sistema', icon: Database, roles: ['Super-Administrador'], group: 'Área Administrativa' },
     { id: 'audit', label: 'Auditoria de Acesso', icon: History, roles: ['Super-Administrador'], group: 'Área Administrativa' },
 
-    { id: 'settings', label: 'Dados da Escola & Anos', icon: Settings, roles: ['Administrador'], group: 'Área de Configuração' },
+    { id: 'settings', label: 'Dados da Escola & Anos', icon: Settings, roles: ['Super-Administrador', 'Administrador'], group: 'Área de Configuração' },
     { id: 'profile', label: 'Perfil e Preferências', icon: UserRound, roles: ['Super-Administrador', 'Administrador', 'Secretário', 'Financeiro', 'Professor', 'Aluno'], group: 'Área de Configuração' },
   ];
 
@@ -3171,6 +3566,23 @@ export default function App() {
               <span className="hidden sm:inline">Actualizar Dados</span>
             </button>
 
+            <div className="flex items-center gap-2 bg-neutral-50 px-3 py-1.5 rounded-2xl border border-neutral-200">
+              <CalendarDays size={13} className={activeYearRecord?.status === 'Encerrado' ? 'text-amber-600' : 'text-emerald-600'} />
+              <span className="text-[10px] font-black text-neutral-400 uppercase tracking-widest hidden xl:inline">Ano:</span>
+              <select
+                value={activeAcademicYear}
+                onChange={(e) => handleSelectAcademicYear(e.target.value)}
+                className="bg-transparent border-none text-xs font-black text-neutral-800 outline-none pr-1 cursor-pointer focus:ring-0"
+                title="Seleccionar Ano Lectivo (dados separados por ano)"
+              >
+                {schoolAcademicYears.map((yr) => (
+                  <option key={yr.year} value={yr.year}>
+                    {yr.year} ({yr.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {currentUser?.role === 'Super-Administrador' ? (
               <div className="flex items-center gap-2 bg-neutral-50 px-3 py-1.5 rounded-2xl border border-neutral-200">
                 <span className="text-[10px] font-black text-neutral-400 uppercase tracking-widest hidden lg:inline ml-1">Escola Activa:</span>
@@ -3182,9 +3594,9 @@ export default function App() {
                   }}
                   className="bg-transparent border-none text-xs font-black text-neutral-800 outline-none pr-2 cursor-pointer focus:ring-0"
                 >
-                  <option value="all">🌐 Todas as Escolas ({students.length} alunos no total)</option>
+                  <option value="all">🌐 Todas as Escolas ({filteredStudents.length} alunos em {activeAcademicYear})</option>
                   {schools.map(s => {
-                    const count = students.filter(st => (st.schoolId || 's1') === s.id).length;
+                    const count = students.filter(st => (st.schoolId || 's1') === s.id && resolveStudentYear(st) === activeAcademicYear).length;
                     return (
                       <option key={s.id} value={s.id}>
                         🏫 {s.name} ({count} alunos)
@@ -3234,6 +3646,29 @@ export default function App() {
             </div>
           </div>
         </header>
+
+        {activeYearRecord?.status === 'Encerrado' && (
+          <div className="mx-4 sm:mx-6 lg:mx-8 mt-4 px-5 py-3 rounded-2xl border border-amber-200 bg-amber-50 flex flex-wrap items-center justify-between gap-3 shadow-sm no-print">
+            <div className="flex items-center gap-2.5 text-xs font-bold text-amber-900">
+              <Lock size={16} className="text-amber-600 shrink-0" />
+              <span>
+                Está a consultar o histórico do Ano Lectivo Encerrado <strong className="font-black">{activeAcademicYear}</strong>. As turmas, alunos, notas e finanças deste ano permanecem separados.
+              </span>
+            </div>
+            {schoolAcademicYears.find((y) => y.status === 'Activo') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const openYr = schoolAcademicYears.find((y) => y.status === 'Activo');
+                  if (openYr) handleSelectAcademicYear(openYr.year);
+                }}
+                className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[11px] font-black transition-all cursor-pointer"
+              >
+                Voltar ao Ano Activo ({schoolAcademicYears.find((y) => y.status === 'Activo')?.year})
+              </button>
+            )}
+          </div>
+        )}
 
         {showSubscriptionAlert && (
           <div className="mx-4 sm:mx-6 lg:mx-8 mt-6 p-4 rounded-2xl border border-rose-200 bg-rose-50 flex items-start gap-4 shadow-sm">
@@ -3314,7 +3749,8 @@ export default function App() {
                   grades={filteredGrades}
                   onAddStudent={(s) => {
                     const targetSchoolId = s.schoolId || (currentSchoolId !== 'all' ? currentSchoolId : undefined) || currentUser?.schoolId || (schools[0]?.id || 's1');
-                    const studentWithSchool: Student = { ...s, schoolId: targetSchoolId };
+                    const studentWithSchool: Student = { ...s, schoolId: targetSchoolId, academicYear: s.academicYear || activeAcademicYear };
+                    registerAcademicYearEntities({ students: [studentWithSchool] });
                     setStudents(prev => [...prev.filter(item => item.id !== studentWithSchool.id), studentWithSchool]);
                     showToast('Aluno matriculado e enviado para o backend com sucesso!', 'success');
                     sendStudentEnrollmentToBackend(studentWithSchool).catch(err => {
@@ -3324,7 +3760,8 @@ export default function App() {
                   }}
                   onUpdateStudent={(s) => {
                     const targetSchoolId = s.schoolId || (currentSchoolId !== 'all' ? currentSchoolId : undefined) || currentUser?.schoolId || (schools[0]?.id || 's1');
-                    const updatedStudent: Student = { ...s, schoolId: targetSchoolId };
+                    const updatedStudent: Student = { ...s, schoolId: targetSchoolId, academicYear: s.academicYear || activeAcademicYear };
+                    registerAcademicYearEntities({ students: [updatedStudent] });
                     setStudents(prev => prev.map(item => item.id === s.id ? updatedStudent : item));
                     showToast('Dados do aluno actualizados', 'success');
                     queueSyncAction('ACTUALIZAR_ALUNO', `Dados de "${s.name}" actualizados`, updatedStudent);
@@ -3349,7 +3786,7 @@ export default function App() {
                     for (const [cid, incomingCount] of incomingByClass.entries()) {
                       const cls = classes.find(c => c.id === cid);
                       if (cls && typeof cls.capacity === 'number' && cls.capacity > 0) {
-                        const existingCount = students.filter(st => st.classId === cls.id).length;
+                        const existingCount = students.filter(st => st.classId === cls.id && resolveStudentYear(st) === activeAcademicYear).length;
                         if (existingCount + incomingCount > cls.capacity) {
                           showToast(
                             `Matrícula em massa rejeitada: a turma "${cls.name}" tem lotação máxima de ${cls.capacity} alunos (${existingCount} já matriculados + ${incomingCount} a importar = ${existingCount + incomingCount}).`,
@@ -3389,7 +3826,8 @@ export default function App() {
                             room: 'N/A',
                             capacity: 40,
                             subjects: getSubjectsByLevel(guessedLevel) || [],
-                            schoolId: targetSchoolId
+                            schoolId: targetSchoolId,
+                            academicYear: activeAcademicYear
                           };
                           newClassesToAdd.push(newClassObj);
                         }
@@ -3398,14 +3836,15 @@ export default function App() {
 
                     if (newClassesToAdd.length > 0) {
                       const targetSchoolObj = schools.find(sc => sc.id === targetSchoolId);
-                      const currentSchoolClassCount = classes.filter(c => (c.schoolId || 's1') === targetSchoolId).length;
+                      const currentSchoolClassCount = classes.filter(c => (c.schoolId || 's1') === targetSchoolId && resolveClassYear(c) === activeAcademicYear).length;
                       if (targetSchoolObj?.maxClasses && targetSchoolObj.maxClasses > 0 && currentSchoolClassCount + newClassesToAdd.length > targetSchoolObj.maxClasses) {
                         showToast(
-                          `Limite de turmas atingido: a escola "${targetSchoolObj.name}" permite no máximo ${targetSchoolObj.maxClasses} turma(s) (actuais: ${currentSchoolClassCount}, novas na planilha: ${newClassesToAdd.length}).`,
+                          `Limite de turmas atingido: a escola "${targetSchoolObj.name}" permite no máximo ${targetSchoolObj.maxClasses} turma(s) no ano lectivo ${activeAcademicYear} (actuais: ${currentSchoolClassCount}, novas na planilha: ${newClassesToAdd.length}).`,
                           'error'
                         );
                         return false;
                       }
+                      registerAcademicYearEntities({ classes: newClassesToAdd });
                       setClasses(prev => [...prev, ...newClassesToAdd]);
                       newClassesToAdd.forEach(cls => {
                         queueSyncAction('CRIAR_TURMA', `Turma "${cls.name}" criada automaticamente durante importação`, cls);
@@ -3424,10 +3863,12 @@ export default function App() {
                         classId: resolvedClassId,
                         id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
                         enrollmentDate: new Date().toISOString(),
-                        schoolId: targetSchoolId
+                        schoolId: targetSchoolId,
+                        academicYear: activeAcademicYear
                       };
                     });
 
+                    registerAcademicYearEntities({ students: newStudents });
                     setStudents([...students, ...newStudents]);
                     if (newClassesToAdd.length > 0) {
                       showToast(`${newStudents.length} alunos importados e ${newClassesToAdd.length} novas turmas criadas e enviadas ao backend!`, 'success');
@@ -3470,20 +3911,38 @@ export default function App() {
                   expenses={filteredExpenses}
                   classes={filteredClasses}
                   onAddPayment={(p) => {
-                    setPayments(prev => [...prev, { ...p, schoolId: (currentSchoolId !== 'all' ? currentSchoolId : undefined) || p.schoolId || '' }]);
-                    queueSyncAction('REGISTAR_PAGAMENTO', `Pagamento de MZN ${p.amount} (${p.service}) registado para o aluno`, p);
+                    const paymentWithYear: Payment = {
+                      ...p,
+                      schoolId: (currentSchoolId !== 'all' ? currentSchoolId : undefined) || p.schoolId || '',
+                      academicYear: p.academicYear || activeAcademicYear
+                    };
+                    registerAcademicYearEntities({ payments: [paymentWithYear] });
+                    setPayments(prev => [...prev, paymentWithYear]);
+                    queueSyncAction('REGISTAR_PAGAMENTO', `Pagamento de MZN ${p.amount} (${p.service}) registado para o aluno`, paymentWithYear);
                   }}
                   onAddExpense={(exp) => {
-                    setExpenses(prev => [...prev, { ...exp, schoolId: (currentSchoolId !== 'all' ? currentSchoolId : undefined) || exp.schoolId || '' }]);
-                    queueSyncAction('REGISTAR_DESPESA', `Despesa "${exp.description}" (${exp.amount} MZN) registada`, exp);
+                    const expenseWithYear: Expense = {
+                      ...exp,
+                      schoolId: (currentSchoolId !== 'all' ? currentSchoolId : undefined) || exp.schoolId || '',
+                      academicYear: exp.academicYear || activeAcademicYear
+                    };
+                    registerAcademicYearEntities({ expenses: [expenseWithYear] });
+                    setExpenses(prev => [...prev, expenseWithYear]);
+                    queueSyncAction('REGISTAR_DESPESA', `Despesa "${exp.description}" (${exp.amount} MZN) registada`, expenseWithYear);
                   }}
                   onDeleteExpense={(id) => {
                     setExpenses(prev => prev.filter(e => e.id !== id));
                     queueSyncAction('ELIMINAR_DESPESA', `Despesa ID: ${id} eliminada`, { id });
                   }}
                   onUpdateExpense={(exp) => {
-                    setExpenses(prev => prev.map(item => item.id === exp.id ? { ...exp, schoolId: exp.schoolId || (currentSchoolId !== 'all' ? currentSchoolId : undefined) || '' } : item));
-                    queueSyncAction('ACTUALIZAR_DESPESA', `Despesa "${exp.description}" actualizada`, exp);
+                    const updatedExp: Expense = {
+                      ...exp,
+                      schoolId: exp.schoolId || (currentSchoolId !== 'all' ? currentSchoolId : undefined) || '',
+                      academicYear: exp.academicYear || activeAcademicYear
+                    };
+                    registerAcademicYearEntities({ expenses: [updatedExp] });
+                    setExpenses(prev => prev.map(item => item.id === exp.id ? updatedExp : item));
+                    queueSyncAction('ACTUALIZAR_DESPESA', `Despesa "${exp.description}" actualizada`, updatedExp);
                   }}
                   confirmAction={confirmAction}
                   currentUser={currentUser}
@@ -3518,10 +3977,10 @@ export default function App() {
                       ? (currentUser?.schoolId || resolvedActiveSchoolId || c.schoolId || schools[0]?.id || 's1')
                       : (c.schoolId || resolvedActiveSchoolId || schools[0]?.id || 's1');
                     const targetSchoolObj = schools.find(s => s.id === targetSchoolId);
-                    const currentSchoolClassCount = classes.filter(item => (item.schoolId || 's1') === targetSchoolId).length;
+                    const currentSchoolClassCount = classes.filter(item => (item.schoolId || 's1') === targetSchoolId && resolveClassYear(item) === activeAcademicYear).length;
                     if (targetSchoolObj?.maxClasses && targetSchoolObj.maxClasses > 0 && currentSchoolClassCount >= targetSchoolObj.maxClasses) {
                       showToast(
-                        `Limite de turmas atingido: a escola "${targetSchoolObj.name}" permite no máximo ${targetSchoolObj.maxClasses} turma(s) definidas pelo Super-Administrador.`,
+                        `Limite de turmas atingido: a escola "${targetSchoolObj.name}" permite no máximo ${targetSchoolObj.maxClasses} turma(s) no ano lectivo ${activeAcademicYear}.`,
                         'error'
                       );
                       return;
@@ -3530,8 +3989,10 @@ export default function App() {
                     const newClass: Class = {
                       ...c,
                       id: generatedId,
-                      schoolId: targetSchoolId
+                      schoolId: targetSchoolId,
+                      academicYear: c.academicYear || activeAcademicYear
                     };
+                    registerAcademicYearEntities({ classes: [newClass] });
                     setClasses(prev => [...prev.filter(item => item.id !== newClass.id), newClass]);
                     showToast('Turma criada e sincronizada com sucesso!', 'success');
                     queueSyncAction('CRIAR_TURMA', `Criação da turma "${newClass.name}"`, newClass);
@@ -3541,7 +4002,8 @@ export default function App() {
                     const targetSchoolId = currentUser?.role !== 'Super-Administrador'
                       ? (currentUser?.schoolId || resolvedActiveSchoolId || c.schoolId || schools[0]?.id || 's1')
                       : (c.schoolId || resolvedActiveSchoolId || schools[0]?.id || 's1');
-                    const updatedClass: Class = { ...c, schoolId: targetSchoolId };
+                    const updatedClass: Class = { ...c, schoolId: targetSchoolId, academicYear: c.academicYear || activeAcademicYear };
+                    registerAcademicYearEntities({ classes: [updatedClass] });
                     setClasses(prev => prev.map(item => item.id === c.id ? updatedClass : item));
                     showToast('Dados da turma actualizados e sincronizados!', 'success');
                     queueSyncAction('ACTUALIZAR_TURMA', `Dados da turma "${c.name}" actualizados`, updatedClass);
@@ -3607,7 +4069,7 @@ export default function App() {
               )}
               {activeView === 'boletim' && (
                 <BoletimView 
-                  students={currentUser?.role === 'Aluno' ? filteredStudents.filter(s => s.id === currentUser.studentId || s.name === currentUser.name) : filteredStudents}
+                  students={currentUser?.role === 'Aluno' ? filteredStudents.filter(s => s.id === currentUser.studentId || s.originStudentId === currentUser.studentId || s.name === currentUser.name) : filteredStudents}
                   classes={filteredClasses}
                   grades={filteredGrades}
                   getGrade={getGrade}
@@ -3722,6 +4184,25 @@ export default function App() {
                       }).catch(e => console.error(e));
                     }
                   }}
+                  academicYearManager={
+                    <AcademicYearManagerPanel
+                      school={currentSchool}
+                      activeAcademicYear={activeAcademicYear}
+                      academicYears={schoolAcademicYears}
+                      allClasses={classes}
+                      allStudents={students}
+                      resolveClassYear={resolveClassYear}
+                      resolveStudentYear={resolveStudentYear}
+                      getGrade={getGrade}
+                      getSubjectsForClass={getSubjectsForClass}
+                      calculateAnnual={calculateAnnual}
+                      getGradeScale={getGradeScale}
+                      onSelectAcademicYear={handleSelectAcademicYear}
+                      onCreateAcademicYear={handleCreateAcademicYear}
+                      onConfirmRollover={handleConfirmYearRollover}
+                      showToast={showToast}
+                    />
+                  }
                 />
               )}
               {activeView === 'calendar' && (
@@ -3734,7 +4215,7 @@ export default function App() {
                 <ExamsView 
                   classes={filteredClasses} 
                   students={filteredStudents} 
-                  grades={grades}
+                  grades={filteredGrades}
                   onUpdateGrades={onUpdateGrades}
                   schoolSettings={schoolSettings}
                   showToast={showToast}
@@ -4854,10 +5335,11 @@ function OfficialHeader({ settings, setSettings, className, extraInfo }: {
   );
 }
 
-function SettingsView({ schoolSettings, setSchoolSettings, showToast }: { 
+function SettingsView({ schoolSettings, setSchoolSettings, showToast, academicYearManager }: { 
   schoolSettings: SchoolSettings, 
   setSchoolSettings: (s: SchoolSettings) => void,
-  showToast?: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void
+  showToast?: (msg: string, type: 'success' | 'error' | 'info' | 'warning') => void,
+  academicYearManager?: React.ReactNode
 }) {
   const [localSettings, setLocalSettings] = useState(schoolSettings);
 
@@ -4889,7 +5371,8 @@ function SettingsView({ schoolSettings, setSchoolSettings, showToast }: {
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8">
+    <div className="max-w-5xl mx-auto space-y-8">
+      {academicYearManager}
       <div className="bg-white p-6 sm:p-8 rounded-[40px] border border-neutral-200 shadow-sm">
         <div className="flex items-center gap-4 mb-8">
           <div className="w-12 h-12 bg-neutral-900 rounded-2xl flex items-center justify-center text-white">
@@ -13048,7 +13531,7 @@ function BoletimView({ students, classes, grades, getGrade, schoolSettings, setS
 }) {
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() => {
     if (currentUser?.role === 'Aluno' && students.length > 0) {
-      const s = students.find(x => x.id === currentUser.studentId || x.name === currentUser.name);
+      const s = students.find(x => x.id === currentUser.studentId || x.originStudentId === currentUser.studentId || x.name === currentUser.name);
       return s ? s.id : students[0].id;
     }
     return '';
