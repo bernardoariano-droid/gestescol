@@ -120,16 +120,28 @@ export function PaymentModal({ students, classes, onClose, onAddPayment, schoolN
       }
     }
     
-    doc.setFontSize(16);
-    doc.text(schoolName, 105, textStartY, { align: 'center' });
-    doc.setFontSize(14);
-    doc.text('Recibo de Pagamento', 105, textStartY + 8, { align: 'center' });
+    const pageWidth = doc.internal.pageSize.getWidth();
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(15);
+    const schoolLines = doc.splitTextToSize((schoolName || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth - 36) as string[];
+    let headerY = textStartY;
+    schoolLines.forEach((line, idx) => {
+      doc.text(line, pageWidth / 2, headerY, { align: 'center' });
+      if (idx < schoolLines.length - 1) headerY += 6;
+    });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(13);
+    doc.text('Recibo de Pagamento', pageWidth / 2, headerY + 8, { align: 'center' });
     
+    const metaStartY = headerY + 20;
+    startY = Math.max(startY, metaStartY + 26);
+
     doc.setFontSize(11);
-    doc.text(`Recibo Nº: ${receiptNumber}`, 14, textStartY + 20);
-    doc.text(`Data: ${date}`, 14, textStartY + 26);
-    doc.text(`Aluno(a): ${studentName}`, 14, textStartY + 32);
-    doc.text(`Turma: ${studentClass}`, 14, textStartY + 38);
+    doc.text(`Recibo Nº: ${receiptNumber}`, 14, metaStartY);
+    doc.text(`Data: ${date}`, 14, metaStartY + 6);
+    doc.text(`Aluno(a): ${studentName}`, 14, metaStartY + 12);
+    doc.text(`Turma: ${studentClass}`, 14, metaStartY + 18);
 
     const tableData = finalItems.map((item, i) => [
       i + 1,

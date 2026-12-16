@@ -128,6 +128,26 @@ function getImgFormat(dataUrl: string | null): 'PNG' | 'JPEG' | 'WEBP' {
   return 'PNG';
 }
 
+function drawCenteredSchoolName(
+  doc: jsPDF,
+  schoolName: string | undefined,
+  pageWidth: number,
+  startY: number,
+  lineHeight = 4.4,
+  horizontalMargin = 18
+): number {
+  const text = (schoolName || 'INSTITUIÇÃO DE ENSINO').trim().toUpperCase();
+  const lines = doc.splitTextToSize(text, pageWidth - horizontalMargin * 2) as string[];
+  let y = startY;
+  lines.forEach((line, idx) => {
+    doc.text(line, pageWidth / 2, y, { align: 'center' });
+    if (idx < lines.length - 1) {
+      y += lineHeight;
+    }
+  });
+  return y;
+}
+
 export function generateBoletinsA4PDF(
   entries: BoletimPdfEntry[],
   schoolSettings: SchoolSettings,
@@ -182,7 +202,7 @@ export function generateBoletinsA4PDF(
     doc.setFont('Helvetica', 'bold');
     doc.setFontSize(10.5);
     doc.setTextColor(17, 24, 39);
-    doc.text((schoolSettings.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth / 2, y, { align: 'center' });
+    y = drawCenteredSchoolName(doc, schoolSettings.nomeEscola, pageWidth, y, 4.4);
     y += 5;
 
     doc.setDrawColor(17, 24, 39);
@@ -475,7 +495,7 @@ export function generateCertificatesA4PDF(
     doc.setFont('Times', 'bold');
     doc.setFontSize(10);
     doc.setTextColor(17, 24, 39);
-    doc.text((entry.schoolName || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth / 2, y, { align: 'center' });
+    y = drawCenteredSchoolName(doc, entry.schoolName, pageWidth, y, 4.4);
     y += 7;
 
     doc.setFont('Times', 'bold');
@@ -721,7 +741,7 @@ export function generateMiniPautasA4PDF(options: MiniPautaClassPdfOptions) {
     doc.setFont('Helvetica', 'bold');
     doc.setFontSize(10.5);
     doc.setTextColor(17, 24, 39);
-    doc.text((schoolSettings.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth / 2, y, { align: 'center' });
+    y = drawCenteredSchoolName(doc, schoolSettings.nomeEscola, pageWidth, y, 4.4);
     y += 4.5;
 
     doc.setDrawColor(17, 24, 39);

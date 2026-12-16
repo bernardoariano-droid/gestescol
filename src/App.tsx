@@ -396,33 +396,39 @@ export const generateUnifiedClassPautasPDF = async (
       pdf.text(schoolSettings.direccaoMunicipal || "GOVERNO PROVINCIAL - MINISTÉRIO DA EDUCAÇÃO", pageWidth / 2, 20.5, { align: "center" });
       pdf.setFontSize(10.5);
       pdf.setTextColor(15, 23, 42);
-      pdf.text((schoolSettings.nomeEscola || "INSTITUIÇÃO DE ENSINO").toUpperCase(), pageWidth / 2, 25, { align: "center" });
+      const schoolLines = pdf.splitTextToSize((schoolSettings.nomeEscola || "INSTITUIÇÃO DE ENSINO").toUpperCase(), pageWidth - 36) as string[];
+      let schoolY = 25;
+      schoolLines.forEach((line, idx) => {
+        pdf.text(line, pageWidth / 2, schoolY, { align: "center" });
+        if (idx < schoolLines.length - 1) schoolY += 4.2;
+      });
+      const extraY = schoolY - 25;
 
       pdf.setDrawColor(203, 213, 225);
       pdf.setLineWidth(0.4);
-      pdf.line(14, 27.5, pageWidth - 14, 27.5);
+      pdf.line(14, 27.5 + extraY, pageWidth - 14, 27.5 + extraY);
 
       pdf.setFontSize(11.5);
       pdf.setFont("Helvetica", "bold");
       pdf.setTextColor(30, 58, 138);
-      pdf.text(title.toUpperCase(), pageWidth / 2, 33, { align: "center" });
+      pdf.text(title.toUpperCase(), pageWidth / 2, 33 + extraY, { align: "center" });
 
       if (subtitle) {
         pdf.setFontSize(8);
         pdf.setFont("Helvetica", "normal");
         pdf.setTextColor(71, 85, 105);
-        pdf.text(subtitle, pageWidth / 2, 37, { align: "center" });
+        pdf.text(subtitle, pageWidth / 2, 37 + extraY, { align: "center" });
       }
 
       pdf.setFontSize(7.5);
       pdf.setFont("Helvetica", "bold");
       pdf.setTextColor(30, 41, 59);
-      pdf.text(`TURMA: ${selectedClass.name}   |   NÍVEL: ${selectedClass.level}   |   CURSO: ${selectedClass.course || 'Geral'}   |   ANO LECTIVO: ${schoolSettings.anoLectivo}`, 14, 41.5);
-      pdf.text(`DATA DE EMISSÃO: ${new Date().toLocaleDateString('pt-PT')}`, pageWidth - 14, 41.5, { align: "right" });
+      pdf.text(`TURMA: ${selectedClass.name}   |   NÍVEL: ${selectedClass.level}   |   CURSO: ${selectedClass.course || 'Geral'}   |   ANO LECTIVO: ${schoolSettings.anoLectivo}`, 14, 41.5 + extraY);
+      pdf.text(`DATA DE EMISSÃO: ${new Date().toLocaleDateString('pt-PT')}`, pageWidth - 14, 41.5 + extraY, { align: "right" });
 
       pdf.setDrawColor(226, 232, 240);
       pdf.setLineWidth(0.2);
-      pdf.line(14, 43.5, pageWidth - 14, 43.5);
+      pdf.line(14, 43.5 + extraY, pageWidth - 14, 43.5 + extraY);
     };
 
     // --- PAGE 1: ARQUIVO UNIFICADO / CAPA RESUMO ---
@@ -885,31 +891,37 @@ export const generateConsolidatedPautaPDF = async (
     doc.text(schoolSettings.direccaoMunicipal || "GOVERNO PROVINCIAL - MINISTÉRIO DA EDUCAÇÃO", pageWidth / 2, 18.5, { align: "center" });
     doc.setFontSize(10.5);
     doc.setTextColor(15, 23, 42);
-    doc.text((schoolSettings.nomeEscola || "INSTITUIÇÃO DE ENSINO").toUpperCase(), pageWidth / 2, 22.5, { align: "center" });
+    const schoolLines = doc.splitTextToSize((schoolSettings.nomeEscola || "INSTITUIÇÃO DE ENSINO").toUpperCase(), pageWidth - 36) as string[];
+    let schoolY = 22.5;
+    schoolLines.forEach((line, idx) => {
+      doc.text(line, pageWidth / 2, schoolY, { align: "center" });
+      if (idx < schoolLines.length - 1) schoolY += 4.2;
+    });
+    const extraY = schoolY - 22.5;
 
     doc.setDrawColor(203, 213, 225);
     doc.setLineWidth(0.4);
-    doc.line(8, 24.5, pageWidth - 8, 24.5);
+    doc.line(8, 24.5 + extraY, pageWidth - 8, 24.5 + extraY);
 
     doc.setFontSize(11);
     doc.setFont("Helvetica", "bold");
     doc.setTextColor(30, 58, 138);
-    doc.text("PAUTA GERAL CONSOLIDADA DE APROVEITAMENTO", pageWidth / 2, 29.5, { align: "center" });
+    doc.text("PAUTA GERAL CONSOLIDADA DE APROVEITAMENTO", pageWidth / 2, 29.5 + extraY, { align: "center" });
 
     doc.setFontSize(8);
     doc.setFont("Helvetica", "normal");
     doc.setTextColor(71, 85, 105);
-    doc.text(isExam ? "Matriz Oficial com MT1, MT2, MT3, Nota de Exame e MFD por Disciplina" : "Matriz Oficial com MT1, MT2, MT3 e MFD por Disciplina", pageWidth / 2, 33.5, { align: "center" });
+    doc.text(isExam ? "Matriz Oficial com MT1, MT2, MT3, Nota de Exame e MFD por Disciplina" : "Matriz Oficial com MT1, MT2, MT3 e MFD por Disciplina", pageWidth / 2, 33.5 + extraY, { align: "center" });
 
     doc.setFontSize(8);
     doc.setFont("Helvetica", "bold");
     doc.setTextColor(30, 41, 59);
-    doc.text(`TURMA: ${selectedClass.name}   |   NÍVEL: ${selectedClass.level}   |   CURSO: ${selectedClass.course || 'Geral'}   |   ANO LECTIVO: ${schoolSettings.anoLectivo}`, 8, 38);
-    doc.text(`DATA DE EMISSÃO: ${new Date().toLocaleDateString('pt-PT')}`, pageWidth - 8, 38, { align: "right" });
+    doc.text(`TURMA: ${selectedClass.name}   |   NÍVEL: ${selectedClass.level}   |   CURSO: ${selectedClass.course || 'Geral'}   |   ANO LECTIVO: ${schoolSettings.anoLectivo}`, 8, 38 + extraY);
+    doc.text(`DATA DE EMISSÃO: ${new Date().toLocaleDateString('pt-PT')}`, pageWidth - 8, 38 + extraY, { align: "right" });
 
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.2);
-    doc.line(8, 40, pageWidth - 8, 40);
+    doc.line(8, 40 + extraY, pageWidth - 8, 40 + extraY);
 
     const totalCols = 2 + (subjects.length * (isExam ? 6 : 4)) + 1;
     const tblFontSize = totalCols > 45 ? 5.0 : totalCols > 32 ? 5.5 : 6.5;
@@ -2500,11 +2512,23 @@ export default function App() {
       .sort((a, b) => a.name.localeCompare(b.name));
 
     const doc = new jsPDF('p', 'mm', paperSize.toLowerCase());
-    const insignia = await loadAngolaInsignia();
+    const insignia = await loadAngolaInsignia(schoolSettings?.logoBase64);
     
     const paperWidth = paperSize === 'A3' ? 297 : paperSize === 'A5' ? 148 : 210;
     const centerX = paperWidth / 2;
     const margin = paperSize === 'A5' ? 10 : 15;
+
+    const drawWrappedCenteredSchool = (startYPos: number, fontSize: number, lineHeight: number) => {
+      doc.setFontSize(fontSize);
+      doc.setFont('helvetica', 'bold');
+      const lines = doc.splitTextToSize((schoolSettings.nomeEscola || 'Sistema de Gestão Escolar').toUpperCase(), paperWidth - margin * 2) as string[];
+      let curY = startYPos;
+      lines.forEach((line, idx) => {
+        doc.text(line, centerX, curY, { align: 'center' });
+        if (idx < lines.length - 1) curY += lineHeight;
+      });
+      return curY;
+    };
     
     let startY = 56;
     
@@ -2514,80 +2538,86 @@ export default function App() {
         doc.setFontSize(14);
         doc.setFont('helvetica', 'bold');
         doc.text(schoolSettings.republica || 'REPÚBLICA DE ANGOLA', centerX, 38, { align: 'center' });
-        doc.setFontSize(11);
-        doc.text(schoolSettings.nomeEscola || 'Sistema de Gestão Escolar', centerX, 44, { align: 'center' });
+        const afterSchoolY = drawWrappedCenteredSchool(44, 11, 5);
         doc.setFontSize(16);
-        doc.text('LISTA NOMINAL DE ALUNOS', centerX, 52, { align: 'center' });
+        doc.text('LISTA NOMINAL DE ALUNOS', centerX, afterSchoolY + 8, { align: 'center' });
         
         doc.setFontSize(10.5);
         doc.setFont('helvetica', 'bold');
-        doc.text(`Turma: ${cls.name}   |   Classe: ${cls.level}   |   Ano Lectivo: ${schoolSettings.anoLectivo}   |   Sala: ${cls.room || 'N/A'}   |   Total Matriculados: ${classStudents.length} Alunos`, centerX, 60, { align: 'center' });
+        doc.text(`Turma: ${cls.name}   |   Classe: ${cls.level}   |   Ano Lectivo: ${schoolSettings.anoLectivo}   |   Sala: ${cls.room || 'N/A'}   |   Total Matriculados: ${classStudents.length} Alunos`, centerX, afterSchoolY + 16, { align: 'center' });
         
-        startY = 65;
+        startY = afterSchoolY + 21;
       } else if (paperSize === 'A5') {
         doc.addImage(insignia, getImageFormat(insignia), centerX - 7, 8, 14, 14);
         doc.setFontSize(8.5);
         doc.setFont('helvetica', 'bold');
         doc.text(schoolSettings.republica || 'REPÚBLICA DE ANGOLA', centerX, 25, { align: 'center' });
-        doc.setFontSize(7);
-        doc.text(schoolSettings.nomeEscola || 'Sistema de Gestão Escolar', centerX, 29, { align: 'center' });
+        const afterSchoolY = drawWrappedCenteredSchool(29, 7, 3.4);
         doc.setFontSize(9.5);
-        doc.text('LISTA NOMINAL DE ALUNOS', centerX, 34, { align: 'center' });
+        doc.text('LISTA NOMINAL DE ALUNOS', centerX, afterSchoolY + 5, { align: 'center' });
         
         doc.setFontSize(7);
         doc.setFont('helvetica', 'bold');
-        doc.text(`Turma: ${cls.name} | Classe: ${cls.level} | Total: ${classStudents.length} Alunos`, centerX, 40, { align: 'center' });
+        doc.text(`Turma: ${cls.name} | Classe: ${cls.level} | Total: ${classStudents.length} Alunos`, centerX, afterSchoolY + 11, { align: 'center' });
         
-        startY = 44;
+        startY = afterSchoolY + 15;
       } else {
         // A4
         doc.addImage(insignia, getImageFormat(insignia), centerX - 10, 10, 20, 20);
         doc.setFontSize(11);
         doc.setFont('helvetica', 'bold');
         doc.text(schoolSettings.republica || 'REPÚBLICA DE ANGOLA', centerX, 33, { align: 'center' });
-        doc.setFontSize(9);
-        doc.text(schoolSettings.nomeEscola || 'Sistema de Gestão Escolar', centerX, 38, { align: 'center' });
+        const afterSchoolY = drawWrappedCenteredSchool(38, 9, 4.2);
         doc.setFontSize(12);
-        doc.text('LISTA NOMINAL DE ALUNOS', centerX, 45, { align: 'center' });
+        doc.text('LISTA NOMINAL DE ALUNOS', centerX, afterSchoolY + 7, { align: 'center' });
         
         doc.setFontSize(8.5);
         doc.setFont('helvetica', 'bold');
-        doc.text(`Turma: ${cls.name}   |   Classe: ${cls.level}   |   Ano Lectivo: ${schoolSettings.anoLectivo}   |   Sala: ${cls.room || 'N/A'}   |   Total Matriculados: ${classStudents.length} Alunos`, centerX, 51, { align: 'center' });
+        doc.text(`Turma: ${cls.name}   |   Classe: ${cls.level}   |   Ano Lectivo: ${schoolSettings.anoLectivo}   |   Sala: ${cls.room || 'N/A'}   |   Total Matriculados: ${classStudents.length} Alunos`, centerX, afterSchoolY + 13, { align: 'center' });
         
-        startY = 55;
+        startY = afterSchoolY + 17;
       }
     } else {
       if (paperSize === 'A3') {
-        doc.setFontSize(16);
+        doc.setFontSize(13);
         doc.setFont('helvetica', 'bold');
-        doc.text('LISTA NOMINAL DE ALUNOS', centerX, 20, { align: 'center' });
+        doc.text(schoolSettings.republica || 'REPÚBLICA DE ANGOLA', centerX, 14, { align: 'center' });
+        const afterSchoolY = drawWrappedCenteredSchool(20, 11, 5);
+        doc.setFontSize(16);
+        doc.text('LISTA NOMINAL DE ALUNOS', centerX, afterSchoolY + 8, { align: 'center' });
         
         doc.setFontSize(10.5);
         doc.setFont('helvetica', 'bold');
-        doc.text(`Turma: ${cls.name}   |   Classe: ${cls.level}   |   Ano Lectivo: ${schoolSettings.anoLectivo}   |   Sala: ${cls.room || 'N/A'}   |   Total Matriculados: ${classStudents.length} Alunos`, centerX, 30, { align: 'center' });
+        doc.text(`Turma: ${cls.name}   |   Classe: ${cls.level}   |   Ano Lectivo: ${schoolSettings.anoLectivo}   |   Sala: ${cls.room || 'N/A'}   |   Total Matriculados: ${classStudents.length} Alunos`, centerX, afterSchoolY + 16, { align: 'center' });
         
-        startY = 35;
+        startY = afterSchoolY + 21;
       } else if (paperSize === 'A5') {
-        doc.setFontSize(10);
+        doc.setFontSize(8);
         doc.setFont('helvetica', 'bold');
-        doc.text('LISTA NOMINAL DE ALUNOS', centerX, 15, { align: 'center' });
+        doc.text(schoolSettings.republica || 'REPÚBLICA DE ANGOLA', centerX, 10, { align: 'center' });
+        const afterSchoolY = drawWrappedCenteredSchool(14, 7, 3.4);
+        doc.setFontSize(10);
+        doc.text('LISTA NOMINAL DE ALUNOS', centerX, afterSchoolY + 5, { align: 'center' });
         
         doc.setFontSize(7);
         doc.setFont('helvetica', 'bold');
-        doc.text(`Turma: ${cls.name} | Classe: ${cls.level} | Total: ${classStudents.length} Alunos`, centerX, 22, { align: 'center' });
+        doc.text(`Turma: ${cls.name} | Classe: ${cls.level} | Total: ${classStudents.length} Alunos`, centerX, afterSchoolY + 11, { align: 'center' });
         
-        startY = 26;
+        startY = afterSchoolY + 15;
       } else {
         // A4
-        doc.setFontSize(12);
+        doc.setFontSize(10);
         doc.setFont('helvetica', 'bold');
-        doc.text('LISTA NOMINAL DE ALUNOS', centerX, 15, { align: 'center' });
+        doc.text(schoolSettings.republica || 'REPÚBLICA DE ANGOLA', centerX, 13, { align: 'center' });
+        const afterSchoolY = drawWrappedCenteredSchool(18, 9, 4.2);
+        doc.setFontSize(12);
+        doc.text('LISTA NOMINAL DE ALUNOS', centerX, afterSchoolY + 7, { align: 'center' });
         
         doc.setFontSize(8.5);
         doc.setFont('helvetica', 'bold');
-        doc.text(`Turma: ${cls.name}   |   Classe: ${cls.level}   |   Ano Lectivo: ${schoolSettings.anoLectivo}   |   Sala: ${cls.room || 'N/A'}   |   Total Matriculados: ${classStudents.length} Alunos`, centerX, 23, { align: 'center' });
+        doc.text(`Turma: ${cls.name}   |   Classe: ${cls.level}   |   Ano Lectivo: ${schoolSettings.anoLectivo}   |   Sala: ${cls.room || 'N/A'}   |   Total Matriculados: ${classStudents.length} Alunos`, centerX, afterSchoolY + 13, { align: 'center' });
         
-        startY = 27;
+        startY = afterSchoolY + 17;
       }
     }
 
@@ -3776,6 +3806,7 @@ export default function App() {
                   editingStudent={editingStudent}
                   setEditingStudent={setEditingStudent}
                   currentUser={currentUser || undefined}
+                  schoolSettings={schoolSettings}
                   schoolSubsystems={currentSchool?.subsystems}
                   onImportStudents={(importedStudents) => {
                     const incomingByClass = new Map<string, number>();
@@ -3967,6 +3998,7 @@ export default function App() {
                     queueSyncAction('ACTUALIZAR_PROFESSOR', `Dados de "${t.name}" actualizados`, t);
                   }}
                   onDeleteTeacher={onDeleteTeacher}
+                  schoolSettings={schoolSettings}
                   showToast={showToast}
                 />
               )}
@@ -5313,12 +5345,12 @@ function OfficialHeader({ settings, setSettings, className, extraInfo }: {
                 }}
               />
             </div>
-            <div className="space-y-0.5 text-[12px] print:text-[10px] font-bold text-neutral-900 uppercase">
-              <h1 className="tracking-widest">{settings.republica}</h1>
-              <h2 className="tracking-widest">{settings.governoProvincia}</h2>
-              <h3 className="tracking-widest">{settings.administracaoMunicipal}</h3>
-              <h4 className="tracking-widest">{settings.direccaoMunicipal}</h4>
-              <h5 className="tracking-widest">{settings.nomeEscola}</h5>
+            <div className="space-y-0.5 text-[12px] print:text-[10px] font-bold text-neutral-900 uppercase text-center w-full mx-auto">
+              <h1 className="tracking-widest text-center">{settings.republica}</h1>
+              <h2 className="tracking-widest text-center">{settings.governoProvincia}</h2>
+              <h3 className="tracking-widest text-center">{settings.administracaoMunicipal}</h3>
+              <h4 className="tracking-widest text-center">{settings.direccaoMunicipal}</h4>
+              <h5 className="tracking-widest text-center mx-auto">{settings.nomeEscola}</h5>
             </div>
             <div className="flex items-center justify-center gap-8 mt-4 print:mt-2 text-[12px] print:text-[10px] font-bold text-neutral-700">
               <span>Ano lectivo: {settings.anoLectivo}</span>
@@ -7390,6 +7422,7 @@ function StudentsView({
   editingStudent,
   setEditingStudent,
   currentUser,
+  schoolSettings,
   schoolSubsystems,
   onImportStudents
 }: { 
@@ -7406,6 +7439,7 @@ function StudentsView({
   editingStudent: Student | null,
   setEditingStudent: (s: Student | null) => void,
   currentUser?: SystemUser,
+  schoolSettings?: SchoolSettings,
   schoolSubsystems?: AngolanEducationSubsystem[],
   onImportStudents?: (students: Omit<Student, 'id' | 'enrollmentDate'>[]) => boolean | void
 } ) {
@@ -7530,7 +7564,19 @@ function StudentsView({
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="hidden print:block text-center pb-4 border-b border-neutral-300 mb-4">
+        <p className="text-[10px] font-bold uppercase tracking-wide text-neutral-700">
+          {schoolSettings?.republica || 'República de Angola'}
+        </p>
+        {schoolSettings?.direccaoMunicipal && (
+          <p className="text-[10px] font-semibold uppercase text-neutral-600">{schoolSettings.direccaoMunicipal}</p>
+        )}
+        <p className="w-full text-center text-sm font-bold uppercase text-neutral-900 mt-0.5">
+          {schoolSettings?.nomeEscola || 'Instituição de Ensino'}
+        </p>
+        <h2 className="text-base font-bold text-neutral-900 mt-2">Registo Geral de Alunos Matriculados</h2>
+      </div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 no-print">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
           <button 
             onClick={() => window.print()}
@@ -7961,36 +8007,33 @@ function StudentsView({
             
             // Generate PDF Receipt
             const doc = new jsPDF();
+            const pageWidth = doc.internal.pageSize.getWidth();
             const studentClass = classes.find(c => c.id === s.classId);
-            const insignia = await loadAngolaInsignia();
+            const insignia = await loadAngolaInsignia(schoolSettings?.logoBase64);
+            const schoolTitle = (schoolSettings?.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase();
             
-            let startY = 45;
+            let headerY = 20;
             if (insignia) {
-              doc.addImage(insignia, getImageFormat(insignia), 95, 10, 20, 20);
-              doc.setFontSize(14);
-              doc.setTextColor(16, 185, 129);
-              doc.text('B.A GestEscola', 105, 36, { align: 'center' });
-              
-              doc.setFontSize(12);
-              doc.setTextColor(100);
-              doc.text('Recibo de Matrícula', 105, 43, { align: 'center' });
-              
-              doc.setLineWidth(0.5);
-              doc.line(20, 48, 190, 48);
-              startY = 58;
-            } else {
-              doc.setFontSize(14);
-              doc.setTextColor(16, 185, 129);
-              doc.text('B.A GestEscola', 105, 20, { align: 'center' });
-              
-              doc.setFontSize(12);
-              doc.setTextColor(100);
-              doc.text('Recibo de Matrícula', 105, 30, { align: 'center' });
-              
-              doc.setLineWidth(0.5);
-              doc.line(20, 35, 190, 35);
-              startY = 45;
+              doc.addImage(insignia, getImageFormat(insignia), pageWidth / 2 - 10, 10, 20, 20);
+              headerY = 36;
             }
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(13);
+            doc.setTextColor(15, 23, 42);
+            const schoolLines = doc.splitTextToSize(schoolTitle, pageWidth - 36) as string[];
+            schoolLines.forEach((line, idx) => {
+              doc.text(line, pageWidth / 2, headerY, { align: 'center' });
+              if (idx < schoolLines.length - 1) headerY += 5.5;
+            });
+
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(11);
+            doc.setTextColor(100);
+            doc.text('Recibo de Matrícula', pageWidth / 2, headerY + 7, { align: 'center' });
+            
+            doc.setLineWidth(0.5);
+            doc.line(20, headerY + 12, 190, headerY + 12);
+            const startY = headerY + 22;
             
             doc.setFontSize(12);
             doc.setTextColor(0);
@@ -8577,24 +8620,50 @@ function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, tea
       .sort((a, b) => a.name.localeCompare(b.name));
 
     const doc = new jsPDF('l', 'mm', 'a4');
+    const pageWidth = doc.internal.pageSize.getWidth();
     const title = `Pauta de Aproveitamento - ${selectedClass.name} (${activeTab === 'Anual' ? 'Anual' : activeTab})`;
     
-    const insignia = await loadAngolaInsignia();
-    let startY = 28;
+    const insignia = await loadAngolaInsignia(schoolSettings?.logoBase64);
+    let y = 14;
     if (insignia) {
-      doc.addImage(insignia, getImageFormat(insignia), 14, 10, 15, 15);
-      doc.setFontSize(14);
-      doc.text(title, 34, 15);
-      doc.setFontSize(10);
-      doc.text(`Data de Emissão: ${new Date().toLocaleDateString()}`, 34, 21);
-      startY = 32;
-    } else {
-      doc.setFontSize(14);
-      doc.text(title, 14, 15);
-      doc.setFontSize(12);
-      doc.text(`Data de Emissão: ${new Date().toLocaleDateString()}`, 14, 22);
-      startY = 28;
+      try {
+        doc.addImage(insignia, getImageFormat(insignia), pageWidth / 2 - 7, 6, 14, 14);
+        y = 23;
+      } catch {
+        y = 14;
+      }
     }
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(55, 65, 81);
+    doc.text((schoolSettings?.republica || 'REPÚBLICA DE ANGOLA').toUpperCase(), pageWidth / 2, y, { align: 'center' });
+    y += 3.8;
+    if (schoolSettings?.direccaoMunicipal) {
+      doc.setFontSize(8);
+      doc.text(schoolSettings.direccaoMunicipal.toUpperCase(), pageWidth / 2, y, { align: 'center' });
+      y += 4;
+    }
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    const schoolLines = doc.splitTextToSize((schoolSettings?.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth - 36) as string[];
+    schoolLines.forEach((line, idx) => {
+      doc.text(line, pageWidth / 2, y, { align: 'center' });
+      if (idx < schoolLines.length - 1) y += 4.5;
+    });
+    y += 4.5;
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.35);
+    doc.line(14, y, pageWidth - 14, y);
+    y += 5;
+
+    doc.setFontSize(12);
+    doc.text(title, pageWidth / 2, y, { align: 'center' });
+    y += 4.5;
+    doc.setFont('Helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Data de Emissão: ${new Date().toLocaleDateString('pt-PT')}`, pageWidth / 2, y, { align: 'center' });
+    const startY = y + 5;
 
     let tableHeaders: string[];
     let tableData: any[];
@@ -9293,15 +9362,25 @@ function FinanceView({ students, payments, expenses = [], classes, onAddPayment,
     }
     
     // Header
+    const pageWidth = doc.internal.pageSize.getWidth();
+    doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
     doc.setTextColor(20, 20, 20);
-    doc.text(schoolSettings?.nomeEscola || schoolName || 'RECIBO DE PAGAMENTO', 105, textStartY, { align: 'center' });
+    const schoolLines = doc.splitTextToSize((schoolSettings?.nomeEscola || schoolName || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth - 36) as string[];
+    let headerY = textStartY;
+    schoolLines.forEach((line, idx) => {
+      doc.text(line, pageWidth / 2, headerY, { align: 'center' });
+      if (idx < schoolLines.length - 1) headerY += 5.5;
+    });
+    const extraY = headerY - textStartY;
     
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(12);
     doc.setTextColor(100, 100, 100);
-    doc.text('RECIBO DE PAGAMENTO', 105, textStartY + 8, { align: 'center' });
+    doc.text('RECIBO DE PAGAMENTO', pageWidth / 2, headerY + 8, { align: 'center' });
     
     // Receipt Info
+    startLineY += extraY;
     doc.setDrawColor(230, 230, 230);
     doc.line(20, startLineY, 190, startLineY);
     
@@ -9360,19 +9439,29 @@ function FinanceView({ students, payments, expenses = [], classes, onAddPayment,
 
   const handleExportPDF = async () => {
     const doc = new jsPDF();
-    const insignia = await loadAngolaInsignia();
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const insignia = await loadAngolaInsignia(schoolSettings?.logoBase64);
     
-    let textStartY = 20;
-    let startY = 30;
-    
+    let textStartY = 18;
     if (insignia) {
-      doc.addImage(insignia, getImageFormat(insignia), 95, 10, 20, 20);
-      textStartY = 37;
-      startY = 44;
+      doc.addImage(insignia, getImageFormat(insignia), pageWidth / 2 - 10, 8, 20, 20);
+      textStartY = 34;
     }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(15, 23, 42);
+    const schoolLines = doc.splitTextToSize((schoolSettings?.nomeEscola || schoolName || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth - 36) as string[];
+    schoolLines.forEach((line, idx) => {
+      doc.text(line, pageWidth / 2, textStartY, { align: 'center' });
+      if (idx < schoolLines.length - 1) textStartY += 5.5;
+    });
     
-    doc.setFontSize(14);
-    doc.text('Relatório de Pagamentos e Serviços', 105, textStartY, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(12);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Relatório de Pagamentos e Serviços', pageWidth / 2, textStartY + 7, { align: 'center' });
+    const startY = textStartY + 14;
     
     const tableData = filteredPayments.map((p, i) => {
       const student = students.find(s => s.id === p.studentId);
@@ -9424,19 +9513,29 @@ function FinanceView({ students, payments, expenses = [], classes, onAddPayment,
 
   const handleExportExpensesPDF = async () => {
     const doc = new jsPDF();
-    const insignia = await loadAngolaInsignia();
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const insignia = await loadAngolaInsignia(schoolSettings?.logoBase64);
     
-    let textStartY = 20;
-    let startY = 30;
-    
+    let textStartY = 18;
     if (insignia) {
-      doc.addImage(insignia, getImageFormat(insignia), 95, 10, 20, 20);
-      textStartY = 37;
-      startY = 44;
+      doc.addImage(insignia, getImageFormat(insignia), pageWidth / 2 - 10, 8, 20, 20);
+      textStartY = 34;
     }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.setTextColor(15, 23, 42);
+    const schoolLines = doc.splitTextToSize((schoolSettings?.nomeEscola || schoolName || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth - 36) as string[];
+    schoolLines.forEach((line, idx) => {
+      doc.text(line, pageWidth / 2, textStartY, { align: 'center' });
+      if (idx < schoolLines.length - 1) textStartY += 5.5;
+    });
     
-    doc.setFontSize(14);
-    doc.text('Relatório de Despesas e Gastos', 105, textStartY, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(12);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Relatório de Despesas e Gastos', pageWidth / 2, textStartY + 7, { align: 'center' });
+    const startY = textStartY + 14;
     
     const tableData = filteredExpenses.map((e, i) => [
       i + 1,
@@ -9483,7 +9582,21 @@ function FinanceView({ students, payments, expenses = [], classes, onAddPayment,
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+      <div className="hidden print:block text-center pb-4 border-b border-neutral-300 mb-4">
+        <p className="text-[10px] font-bold uppercase tracking-wide text-neutral-700">
+          {schoolSettings?.republica || 'República de Angola'}
+        </p>
+        {schoolSettings?.direccaoMunicipal && (
+          <p className="text-[10px] font-semibold uppercase text-neutral-600">{schoolSettings.direccaoMunicipal}</p>
+        )}
+        <p className="w-full text-center text-sm font-bold uppercase text-neutral-900 mt-0.5">
+          {schoolSettings?.nomeEscola || schoolName || 'Instituição de Ensino'}
+        </p>
+        <h2 className="text-base font-bold text-neutral-900 mt-2">
+          Relatório Financeiro — {activeSubTab === 'entradas' ? 'Receitas e Propinas' : activeSubTab === 'saidas' ? 'Despesas e Gastos' : activeSubTab === 'caixa' ? 'Caixa Geral' : 'Alunos em Atraso'}
+        </h2>
+      </div>
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 no-print">
         <div>
           <h3 className="text-2xl font-black text-neutral-900 tracking-tight">Controlo Financeiro</h3>
           <p className="text-xs font-bold text-neutral-400 uppercase tracking-widest mt-1">Gestão de propinas, pagamentos e gastos</p>
@@ -10111,12 +10224,13 @@ function ExpenseModal({ expense, onClose, onAddExpense, onUpdateExpense }: {
   );
 }
 
-function TeachersView({ teachers, classes, onAddTeacher, onUpdateTeacher, onDeleteTeacher, showToast }: { 
+function TeachersView({ teachers, classes, onAddTeacher, onUpdateTeacher, onDeleteTeacher, schoolSettings, showToast }: { 
   teachers: Teacher[],
   classes: Class[],
   onAddTeacher?: (t: Teacher) => void,
   onUpdateTeacher?: (t: Teacher) => void,
   onDeleteTeacher?: (id: string) => void,
+  schoolSettings?: SchoolSettings,
   showToast: (m: string, t?: any) => void
 }) {
   const [searchTerm, setSearchTerm] = useState('');
@@ -10144,6 +10258,18 @@ function TeachersView({ teachers, classes, onAddTeacher, onUpdateTeacher, onDele
 
   return (
     <div className="space-y-8">
+      <div className="hidden print:block text-center pb-4 border-b border-neutral-300 mb-4">
+        <p className="text-[10px] font-bold uppercase tracking-wide text-neutral-700">
+          {schoolSettings?.republica || 'República de Angola'}
+        </p>
+        {schoolSettings?.direccaoMunicipal && (
+          <p className="text-[10px] font-semibold uppercase text-neutral-600">{schoolSettings.direccaoMunicipal}</p>
+        )}
+        <p className="w-full text-center text-sm font-bold uppercase text-neutral-900 mt-0.5">
+          {schoolSettings?.nomeEscola || 'Instituição de Ensino'}
+        </p>
+        <h2 className="text-base font-bold text-neutral-900 mt-2">Corpo Docente — Lista de Professores</h2>
+      </div>
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 no-print">
         <div>
           <h3 className="text-2xl font-black text-neutral-900 tracking-tight">Corpo Docente</h3>
@@ -13976,7 +14102,7 @@ function BoletimView({ students, classes, grades, getGrade, schoolSettings, setS
             <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-600">
               {schoolSettings.direccaoMunicipal || 'Ministério da Educação'}
             </p>
-            <h2 className="text-base font-black uppercase tracking-wide text-neutral-900 mt-0.5">
+            <h2 className="w-full text-center text-base font-black uppercase tracking-wide text-neutral-900 mt-0.5">
               {schoolSettings.nomeEscola || 'Instituição de Ensino'}
             </h2>
             <div className="mt-2.5 px-5 py-1 border border-neutral-800 bg-neutral-50">
@@ -15161,7 +15287,7 @@ function CertificateIssuer({ template, students, classes, schoolSettings, onBack
               <h3 contentEditable suppressContentEditableWarning className="text-[10px] font-medium text-neutral-700 outline-none focus:bg-amber-50 px-1 rounded">
                 {entry.direccaoMunicipal}
               </h3>
-              <h4 contentEditable suppressContentEditableWarning className="text-xs font-bold uppercase tracking-wider text-neutral-900 outline-none focus:bg-amber-50 px-1 rounded">
+              <h4 contentEditable suppressContentEditableWarning className="w-full text-center text-xs font-bold uppercase tracking-wider text-neutral-900 outline-none focus:bg-amber-50 px-1 rounded">
                 {entry.schoolName}
               </h4>
             </div>

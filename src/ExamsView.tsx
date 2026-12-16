@@ -210,8 +210,26 @@ export function ExamsView({
 
   return (
     <div className="space-y-8">
+      {/* Print-Only Centered Official School Header */}
+      <div className="hidden print:block text-center pb-4 border-b border-neutral-300 mb-4">
+        <p className="text-[10px] font-bold uppercase tracking-wide text-neutral-700">
+          {schoolSettings?.republica || 'República de Angola'}
+        </p>
+        {schoolSettings?.direccaoMunicipal && (
+          <p className="text-[10px] font-semibold uppercase text-neutral-600">
+            {schoolSettings.direccaoMunicipal}
+          </p>
+        )}
+        <p className="w-full text-center text-sm font-bold uppercase text-neutral-900 mt-0.5">
+          {schoolSettings?.nomeEscola || 'Instituição de Ensino'}
+        </p>
+        <h2 className="text-base font-bold text-neutral-900 mt-2">
+          Pauta de Exames &amp; Recursos — {selectedClass?.name || ''} ({selectedSubject || ''})
+        </h2>
+      </div>
+
       {/* Top Controls */}
-      <div className="bg-white p-6 rounded-[32px] border border-neutral-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+      <div className="no-print bg-white p-6 rounded-[32px] border border-neutral-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="flex flex-wrap items-center gap-6">
           <div className="space-y-1">
             <p className="text-[10px] font-black text-neutral-400 uppercase tracking-widest">Turma (Classes de Exame)</p>

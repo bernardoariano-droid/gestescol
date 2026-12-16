@@ -1445,11 +1445,17 @@ export function RecursoView({
       doc.text((schoolSettings.direccaoMunicipal || 'DIRECÇÃO MUNICIPAL DA EDUCAÇÃO').toUpperCase(), pageWidth / 2, 30.4, { align: 'center' });
       doc.setFontSize(10.5);
       doc.setTextColor(15, 23, 42);
-      doc.text((schoolSettings.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth / 2, 35, { align: 'center' });
+      const schoolLines = doc.splitTextToSize((schoolSettings.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth - 36) as string[];
+      let schoolY = 35;
+      schoolLines.forEach((line, idx) => {
+        doc.text(line, pageWidth / 2, schoolY, { align: 'center' });
+        if (idx < schoolLines.length - 1) schoolY += 4.4;
+      });
+      const extraY = schoolY - 35;
 
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.35);
-      doc.line(14, 37.8, pageWidth - 14, 37.8);
+      doc.line(14, 37.8 + extraY, pageWidth - 14, 37.8 + extraY);
 
       const title =
         activeTab === 'alunos_recurso'
@@ -1461,7 +1467,7 @@ export function RecursoView({
           : `MAPA DE APROVADOS, RECURSOS E REPROVADOS (${groupBy === 'classe' ? 'POR CLASSE' : 'POR TURMA'})`;
 
       doc.setFontSize(11);
-      doc.text(title, pageWidth / 2, 43.2, { align: 'center' });
+      doc.text(title, pageWidth / 2, 43.2 + extraY, { align: 'center' });
 
       const phaseLabel =
         basePeriod === 'Anual'
@@ -1475,7 +1481,7 @@ export function RecursoView({
       doc.text(
         `Ano Lectivo: ${schoolSettings.anoLectivo || '—'}   |   ${phaseLabel}   |   Classe: ${levelFilter}   |   Aprovados: ${totals.aprovados}   |   Em Recurso: ${totals.emRecurso}   |   Reprovados: ${totals.reprovados}`,
         pageWidth / 2,
-        47.6,
+        47.6 + extraY,
         { align: 'center' }
       );
 
@@ -1703,7 +1709,7 @@ export function RecursoView({
         <p className="text-[10px] font-semibold uppercase text-neutral-600">
           {schoolSettings.direccaoMunicipal || 'Direcção Municipal da Educação'}
         </p>
-        <p className="text-sm font-bold uppercase text-neutral-900 mt-0.5">
+        <p className="w-full text-center text-sm font-bold uppercase text-neutral-900 mt-0.5">
           {schoolSettings.nomeEscola || 'Instituição de Ensino'}
         </p>
         <h2 className="text-base font-bold text-neutral-900 mt-3">

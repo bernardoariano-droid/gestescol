@@ -599,21 +599,27 @@ export function PedagogicalCriteriaView({
   // Export PDF of Criteria Regulations
   const exportCriteriaPDF = () => {
     const doc = new jsPDF();
+    const pageWidth = doc.internal.pageSize.getWidth();
     const schoolName = schoolSettings?.nomeEscola || 'Instituição de Ensino EduGest';
 
     doc.setFontSize(14);
     doc.setFont('helvetica', 'bold');
-    doc.text(schoolName.toUpperCase(), 105, 18, { align: 'center' });
+    const schoolLines = doc.splitTextToSize(schoolName.toUpperCase(), pageWidth - 36) as string[];
+    let headerY = 18;
+    schoolLines.forEach((line, idx) => {
+      doc.text(line, pageWidth / 2, headerY, { align: 'center' });
+      if (idx < schoolLines.length - 1) headerY += 6;
+    });
     doc.setFontSize(10);
     doc.setFont('helvetica', 'normal');
-    doc.text('REGULAMENTO E CRITÉRIOS DE AVALIAÇÃO PEDAGÓGICA', 105, 25, { align: 'center' });
-    doc.text(`Ano Lectivo: ${academicYear} | Nível: ${educationLevel}`, 105, 31, { align: 'center' });
+    doc.text('REGULAMENTO E CRITÉRIOS DE AVALIAÇÃO PEDAGÓGICA', pageWidth / 2, headerY + 7, { align: 'center' });
+    doc.text(`Ano Lectivo: ${academicYear} | Nível: ${educationLevel}`, pageWidth / 2, headerY + 13, { align: 'center' });
 
     doc.setLineWidth(0.5);
-    doc.line(14, 35, 196, 35);
+    doc.line(14, headerY + 17, pageWidth - 14, headerY + 17);
 
     autoTable(doc, {
-      startY: 40,
+      startY: headerY + 22,
       head: [['Módulo / Seção', 'Critério Configurado', 'Valor / Parâmetro Oficial']],
       body: [
         ['Aprovação', 'Média Geral Mínima', `${criteria.approval.minGeneralAverage} valores`],

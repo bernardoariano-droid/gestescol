@@ -1246,11 +1246,17 @@ export function PerformanceView({
       doc.text((schoolSettings.direccaoMunicipal || 'DIRECÇÃO MUNICIPAL DA EDUCAÇÃO').toUpperCase(), pageWidth / 2, 30.4, { align: 'center' });
       doc.setFontSize(10.5);
       doc.setTextColor(15, 23, 42);
-      doc.text((schoolSettings.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth / 2, 35, { align: 'center' });
+      const schoolLines = doc.splitTextToSize((schoolSettings.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth - 36) as string[];
+      let schoolY = 35;
+      schoolLines.forEach((line, idx) => {
+        doc.text(line, pageWidth / 2, schoolY, { align: 'center' });
+        if (idx < schoolLines.length - 1) schoolY += 4.4;
+      });
+      const extraY = schoolY - 35;
 
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.35);
-      doc.line(10, 37.8, pageWidth - 10, 37.8);
+      doc.line(10, 37.8 + extraY, pageWidth - 10, 37.8 + extraY);
 
       const titleText =
         periodMode === 'Comparativo'
@@ -1259,7 +1265,7 @@ export function PerformanceView({
 
       doc.setFontSize(11);
       doc.setTextColor(15, 23, 42);
-      doc.text(titleText, pageWidth / 2, 43.2, { align: 'center' });
+      doc.text(titleText, pageWidth / 2, 43.2 + extraY, { align: 'center' });
 
       const filterParts = [
         `Ano Lectivo: ${schoolSettings.anoLectivo || '—'}`,
@@ -1271,7 +1277,7 @@ export function PerformanceView({
       doc.setFont('Helvetica', 'normal');
       doc.setFontSize(7.8);
       doc.setTextColor(71, 85, 105);
-      doc.text(filterParts.join('   |   '), pageWidth / 2, 47.6, { align: 'center' });
+      doc.text(filterParts.join('   |   '), pageWidth / 2, 47.6 + extraY, { align: 'center' });
 
       const mfSubHeaders = Array.from({ length: 9 }, () => ['MF', 'F']).flat();
       const indicatorHeaders = [
@@ -1536,7 +1542,7 @@ export function PerformanceView({
         <p className="text-[10px] font-semibold uppercase text-neutral-600">
           {schoolSettings.direccaoMunicipal || 'Direcção Municipal da Educação'}
         </p>
-        <p className="text-sm font-bold uppercase text-neutral-900 mt-0.5">
+        <p className="w-full text-center text-sm font-bold uppercase text-neutral-900 mt-0.5">
           {schoolSettings.nomeEscola || 'Instituição de Ensino'}
         </p>
         <h2 className="text-base font-bold text-neutral-900 mt-3">
