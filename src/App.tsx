@@ -113,9 +113,11 @@ import {
   computeStudentAttendanceSummary,
   generateBoletinsA4PDF,
   generateCertificatesA4PDF,
+  generateMiniPautasA4PDF,
   BoletimPdfEntry,
   CertificatePdfEntry,
   CertificatePdfRow,
+  MiniPautaPdfSubjectSection,
 } from './a4Documents';
 import {
   applyAcademicYearIndexToPulledData,
@@ -12454,7 +12456,15 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
   const [selectedPeriod, setSelectedPeriod] = useState<string>('1º Trimestre');
   const [viewMode, setViewMode] = useState<'entry' | 'summary'>('entry');
   const [isEditing, setIsEditing] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [localGrades, setLocalGrades] = useState<Grade[]>([]);
+
+  useEffect(() => {
+    if (availableClasses.length > 0 && !availableClasses.some(c => c.id === selectedClassId)) {
+      setSelectedClassId(availableClasses[0].id);
+      setSelectedSubject('');
+    }
+  }, [availableClasses, selectedClassId]);
 
   const selectedClass = useMemo(
     () => availableClasses.find(c => c.id === selectedClassId),
@@ -12680,6 +12690,248 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
     XLSX.writeFile(wb, `Mini_Pauta_${selectedClass?.name}_${selectedSubject}.xlsx`);
   };
 
+  const handleExportClassMiniPautasA4PDF = async () => {
+    if (!selectedClass) {
+      showToast?.('Seleccione uma turma primeiro.', 'warning');
+      return;
+    }
+    if (classStudents.length === 0) {
+      showToast?.('A turma seleccionada não possui alunos matriculados.', 'warning');
+      return;
+    }
+    if (subjects.length === 0) {
+      showToast?.('Nenhuma disciplina configurada para esta turma.', 'warning');
+      return;
+    }
+
+    setIsExportingPdf(true);
+    try {
+      const insignia = await loadAngolaInsignia(schoolSettings?.logoBase64);
+      const threshold = gradeScale.threshold;
+      const maxScale = gradeScale.max;
+      const subsystem = inferClassSubsystem(selectedClass);
+
+      const sections: MiniPautaPdfSubjectSection[] = subjects.map((subject) => {
+        let passed = 0;
+        let failed = 0;
+        let dropped = 0;
+
+        if (viewMode === 'summary') {
+          const headers = isExam
+            ? ['Nº', 'Nome Completo do Aluno', 'MT1', 'MT2', 'MT3', 'Exame', 'MFD', 'REC', 'Resultado']
+            : ['Nº', 'Nome Completo do Aluno', 'MT1', 'MT2', 'MT3', 'MFD', 'Resultado'];
+
+          const rows = classStudents.map((student, idx) => {
+            const mt1 = calculateMT(student.id, subject, '1º Trimestre', getGrade, selectedClass.level);
+            const mt2 = calculateMT(student.id, subject, '2º Trimestre', getGrade, selectedClass.level);
+            const mt3 = calculateMT(student.id, subject, '3º Trimestre', getGrade, selectedClass.level);
+            const examGrade = getGrade(student.id, subject, 'Exame', 'Exame') || getGrade(student.id, subject, 'Exame', 'NPT') || 0;
+            const recGrade = getGrade(student.id, subject, 'Recurso', 'REC') || getGrade(student.id, subject, 'Recurso', 'Exame') || getGrade(student.id, subject, 'Exame', 'REC') || 0;
+            const annual = calculateAnnual(student.id, subject, getGrade, selectedClass.level);
+
+            let resLabel = annual >= threshold ? 'Aprovado' : 'Reprovado';
+            if (student.enrollmentStatus === 'Desistente' || student.enrollmentStatus === 'Transferido') {
+              resLabel = student.enrollmentStatus;
+              dropped++;
+            } else if (annual >= threshold) {
+              passed++;
+            } else {
+              failed++;
+            }
+
+            if (isExam) {
+              return [
+                String(idx + 1),
+                student.name,
+                formatGrade(mt1),
+                formatGrade(mt2),
+                formatGrade(mt3),
+                examGrade > 0 ? formatGrade(examGrade) : '-',
+                formatGrade(annual),
+                recGrade > 0 ? formatGrade(recGrade) : '-',
+                resLabel,
+              ];
+            }
+            return [
+              String(idx + 1),
+              student.name,
+              formatGrade(mt1),
+              formatGrade(mt2),
+              formatGrade(mt3),
+              formatGrade(annual),
+              resLabel,
+            ];
+          });
+
+          const evaluated = passed + failed;
+          return {
+            subject,
+            headers,
+            rows,
+            gradeStartCol: 2,
+            gradeEndCol: isExam ? 7 : 5,
+            resultCol: isExam ? 8 : 6,
+            stats: {
+              total: classStudents.length,
+              passed,
+              failed,
+              dropped,
+              passRate: evaluated > 0 ? `${((passed / evaluated) * 100).toFixed(1)}%` : '0%',
+            },
+          };
+        }
+
+        if (selectedPeriod === 'Exame') {
+          const headers = ['Nº', 'Nome Completo do Aluno', 'MT1', 'MT2', 'MT3 (CAP)', 'Exame', 'MFD'];
+          const rows = classStudents.map((student, idx) => {
+            const mt1 = calculateMT(student.id, subject, '1º Trimestre', getLocalOrGrade, selectedClass.level);
+            const mt2 = calculateMT(student.id, subject, '2º Trimestre', getLocalOrGrade, selectedClass.level);
+            const mt3 = calculateMT(student.id, subject, '3º Trimestre', getLocalOrGrade, selectedClass.level);
+            const exame = getLocalOrGrade(student.id, subject, 'Exame', 'Exame') || getLocalOrGrade(student.id, subject, 'Exame', 'NPT');
+            const mfd = calculateAnnual(student.id, subject, getLocalOrGrade, selectedClass.level);
+
+            if (student.enrollmentStatus === 'Desistente' || student.enrollmentStatus === 'Transferido') dropped++;
+            else if (mfd >= threshold) passed++;
+            else failed++;
+
+            return [
+              String(idx + 1),
+              student.name,
+              formatGrade(mt1),
+              formatGrade(mt2),
+              formatGrade(mt3),
+              exame > 0 ? formatGrade(exame) : '-',
+              formatGrade(mfd),
+            ];
+          });
+          const evaluated = passed + failed;
+          return {
+            subject,
+            headers,
+            rows,
+            gradeStartCol: 2,
+            gradeEndCol: 6,
+            stats: {
+              total: classStudents.length,
+              passed,
+              failed,
+              dropped,
+              passRate: evaluated > 0 ? `${((passed / evaluated) * 100).toFixed(1)}%` : '0%',
+            },
+          };
+        }
+
+        if (selectedPeriod === 'Recurso') {
+          const headers = ['Nº', 'Nome Completo do Aluno', 'MT1', 'MT2', 'MT3 (CAP)', 'Exame', 'MFD', 'REC'];
+          const rows = classStudents.map((student, idx) => {
+            const mt1 = calculateMT(student.id, subject, '1º Trimestre', getLocalOrGrade, selectedClass.level);
+            const mt2 = calculateMT(student.id, subject, '2º Trimestre', getLocalOrGrade, selectedClass.level);
+            const mt3 = calculateMT(student.id, subject, '3º Trimestre', getLocalOrGrade, selectedClass.level);
+            const exame = getLocalOrGrade(student.id, subject, 'Exame', 'Exame') || getLocalOrGrade(student.id, subject, 'Exame', 'NPT');
+            const mfd = calculateAnnual(student.id, subject, getLocalOrGrade, selectedClass.level);
+            const rec = getLocalOrGrade(student.id, subject, 'Recurso', 'REC') || getLocalOrGrade(student.id, subject, 'Recurso', 'Exame') || getLocalOrGrade(student.id, subject, 'Exame', 'REC');
+            const refScore = rec > 0 ? rec : mfd;
+
+            if (student.enrollmentStatus === 'Desistente' || student.enrollmentStatus === 'Transferido') dropped++;
+            else if (refScore >= threshold) passed++;
+            else failed++;
+
+            return [
+              String(idx + 1),
+              student.name,
+              formatGrade(mt1),
+              formatGrade(mt2),
+              formatGrade(mt3),
+              exame > 0 ? formatGrade(exame) : '-',
+              formatGrade(mfd),
+              rec > 0 ? formatGrade(rec) : '-',
+            ];
+          });
+          const evaluated = passed + failed;
+          return {
+            subject,
+            headers,
+            rows,
+            gradeStartCol: 2,
+            gradeEndCol: 7,
+            stats: {
+              total: classStudents.length,
+              passed,
+              failed,
+              dropped,
+              passRate: evaluated > 0 ? `${((passed / evaluated) * 100).toFixed(1)}%` : '0%',
+            },
+          };
+        }
+
+        const isExam3rd = isExam && selectedPeriod === '3º Trimestre';
+        const headers = ['Nº', 'Nome Completo do Aluno', 'AC1', 'AC2', 'AC3', 'MAC', isExam3rd ? 'Exame' : 'NPT', isExam3rd ? 'MT3 (CAP)' : 'MT'];
+        const rows = classStudents.map((student, idx) => {
+          const ac1 = getLocalOrGrade(student.id, subject, selectedPeriod, 'AC1');
+          const ac2 = getLocalOrGrade(student.id, subject, selectedPeriod, 'AC2');
+          const ac3 = getLocalOrGrade(student.id, subject, selectedPeriod, 'AC3');
+          const mac = getLocalOrGrade(student.id, subject, selectedPeriod, 'MAC');
+          const npt = getLocalOrGrade(student.id, subject, selectedPeriod, 'NPT');
+          const exame = getLocalOrGrade(student.id, subject, 'Exame', 'Exame') || getLocalOrGrade(student.id, subject, 'Exame', 'NPT');
+          const mt = calculateMT(student.id, subject, selectedPeriod, getLocalOrGrade, selectedClass.level);
+
+          if (student.enrollmentStatus === 'Desistente' || student.enrollmentStatus === 'Transferido') dropped++;
+          else if (mt >= threshold) passed++;
+          else failed++;
+
+          return [
+            String(idx + 1),
+            student.name,
+            String(ac1),
+            String(ac2),
+            String(ac3),
+            String(mac),
+            isExam3rd ? (exame > 0 ? formatGrade(exame) : '-') : String(npt),
+            formatGrade(mt),
+          ];
+        });
+        const evaluated = passed + failed;
+        return {
+          subject,
+          headers,
+          rows,
+          gradeStartCol: 2,
+          gradeEndCol: 7,
+          stats: {
+            total: classStudents.length,
+            passed,
+            failed,
+            dropped,
+            passRate: evaluated > 0 ? `${((passed / evaluated) * 100).toFixed(1)}%` : '0%',
+          },
+        };
+      });
+
+      const periodLabel = viewMode === 'summary' ? 'Resumo Anual' : selectedPeriod;
+      const safeClass = selectedClass.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const safePeriod = periodLabel.replace(/[^a-zA-Z0-9_-]+/g, '_');
+
+      generateMiniPautasA4PDF({
+        selectedClass,
+        subsystem,
+        periodLabel,
+        threshold,
+        maxScale,
+        sections,
+        schoolSettings,
+        insignia,
+        filename: `MiniPautas_A4_${safeClass}_${safePeriod}.pdf`,
+      });
+
+      showToast?.(`PDF Folha Branca A4 da turma "${selectedClass.name}" (${subjects.length} disciplinas) exportado com sucesso!`, 'success');
+    } catch (err) {
+      console.error('Erro ao exportar Mini-Pautas A4:', err);
+      showToast?.('Erro ao gerar o PDF A4 das Mini-Pautas.', 'error');
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
   return (
     <div className="space-y-8">
       <div className="bg-white p-6 rounded-[32px] border border-neutral-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-6">
@@ -12753,27 +13005,45 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
             </>
           )}
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {viewMode === 'entry' && (
             !isEditing ? (
-              <button 
-                onClick={handleStartEditing}
-                className="bg-emerald-600 text-white px-8 py-3.5 rounded-2xl font-black shadow-lg shadow-emerald-100 active:scale-95 transition-all hover:bg-emerald-700 flex items-center gap-2"
-              >
-                <Pencil size={20} />
-                Lançar Notas
-              </button>
+              <>
+                <button 
+                  onClick={handleStartEditing}
+                  className="bg-emerald-600 text-white px-7 py-3.5 rounded-2xl font-black shadow-lg shadow-emerald-100 active:scale-95 transition-all hover:bg-emerald-700 flex items-center gap-2 cursor-pointer"
+                >
+                  <Pencil size={18} />
+                  Lançar Notas
+                </button>
+                <button
+                  onClick={handleExportClassMiniPautasA4PDF}
+                  disabled={isExportingPdf}
+                  className="bg-white border-2 border-neutral-900 text-neutral-900 hover:bg-neutral-50 disabled:opacity-50 px-5 py-3 rounded-2xl font-black flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer"
+                  title="Exportar todas as Mini-Pautas da turma em PDF Folha Branca A4"
+                >
+                  <FileDown size={18} />
+                  {isExportingPdf ? 'A gerar PDF...' : 'PDF A4 por Turma'}
+                </button>
+                <button 
+                  onClick={() => window.print()}
+                  className="bg-neutral-900 text-white px-5 py-3.5 rounded-2xl font-black flex items-center justify-center gap-2 hover:bg-neutral-800 transition-all active:scale-95 cursor-pointer"
+                >
+                  <Printer size={18} />
+                  Imprimir
+                </button>
+              </>
             ) : (
               <>
                 <button 
                   onClick={() => setIsEditing(false)}
-                  className="px-6 py-3.5 text-neutral-500 font-bold hover:text-neutral-900 transition-colors"
+                  className="px-6 py-3.5 text-neutral-500 font-bold hover:text-neutral-900 transition-colors cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button 
                   onClick={handleSave}
-                  className="bg-emerald-600 text-white px-8 py-3.5 rounded-2xl font-black shadow-lg shadow-emerald-100 active:scale-95 transition-all hover:bg-emerald-700 flex items-center gap-2"
+                  className="bg-emerald-600 text-white px-8 py-3.5 rounded-2xl font-black shadow-lg shadow-emerald-100 active:scale-95 transition-all hover:bg-emerald-700 flex items-center gap-2 cursor-pointer"
                 >
                   <Check size={20} />
                   Guardar Notas
@@ -12782,29 +13052,26 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
             )
           )}
           {viewMode === 'summary' && (
-            <div className="flex gap-3">
+            <div className="flex flex-wrap gap-3">
               <button 
-                onClick={() => {
-                  if (selectedClass) {
-                    generateUnifiedClassPautasPDF(selectedClass, classStudents, getGrade, schoolSettings, showToast);
-                  }
-                }}
-                className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3.5 rounded-2xl font-black flex items-center justify-center gap-2.5 transition-all active:scale-95 shadow-md shadow-blue-200"
-                title="Exportar PDF unificado contendo pautas de todas as disciplinas da turma"
+                onClick={handleExportClassMiniPautasA4PDF}
+                disabled={isExportingPdf}
+                className="bg-white border-2 border-neutral-900 text-neutral-900 hover:bg-neutral-50 disabled:opacity-50 px-6 py-3 rounded-2xl font-black flex items-center justify-center gap-2.5 transition-all active:scale-95 shadow-sm cursor-pointer"
+                title="Exportar todas as Mini-Pautas da turma em PDF Folha Branca A4"
               >
-                <FileText size={20} />
-                PDF Unificado da Turma
+                <FileDown size={20} />
+                {isExportingPdf ? 'A gerar PDF...' : 'PDF Folha Branca A4 (Turma)'}
               </button>
               <button 
                 onClick={handleExportExcel}
-                className="bg-emerald-50 text-emerald-600 px-6 py-3.5 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-emerald-100 transition-all active:scale-95"
+                className="bg-emerald-50 text-emerald-600 px-6 py-3.5 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-emerald-100 transition-all active:scale-95 cursor-pointer"
               >
                 <FileDown size={20} />
                 Excel
               </button>
               <button 
                 onClick={() => window.print()}
-                className="bg-neutral-900 text-white px-8 py-3.5 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-neutral-800 transition-all active:scale-95 shadow-xl shadow-neutral-200"
+                className="bg-neutral-900 text-white px-8 py-3.5 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-neutral-800 transition-all active:scale-95 shadow-xl shadow-neutral-200 cursor-pointer"
               >
                 <Printer size={20} />
                 Imprimir

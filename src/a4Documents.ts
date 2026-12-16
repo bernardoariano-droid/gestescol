@@ -633,3 +633,268 @@ export function generateCertificatesA4PDF(
 
   doc.save(filename);
 }
+
+export interface MiniPautaPdfSubjectSection {
+  subject: string;
+  headers: string[];
+  rows: string[][];
+  gradeStartCol: number;
+  gradeEndCol: number;
+  resultCol?: number;
+  stats: {
+    total: number;
+    passed: number;
+    failed: number;
+    dropped: number;
+    passRate: string;
+  };
+}
+
+export interface MiniPautaClassPdfOptions {
+  selectedClass: Class;
+  subsystem: string;
+  periodLabel: string;
+  threshold: number;
+  maxScale: number;
+  sections: MiniPautaPdfSubjectSection[];
+  schoolSettings: SchoolSettings;
+  insignia: string | null;
+  filename: string;
+}
+
+export function generateMiniPautasA4PDF(options: MiniPautaClassPdfOptions) {
+  const {
+    selectedClass,
+    subsystem,
+    periodLabel,
+    threshold,
+    maxScale,
+    sections,
+    schoolSettings,
+    insignia,
+    filename,
+  } = options;
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth(); // 210
+  const pageHeight = doc.internal.pageSize.getHeight(); // 297
+  const todayStr = formatLongDatePT(new Date());
+
+  const drawWhiteSheetFrame = () => {
+    doc.setFillColor(255, 255, 255);
+    doc.rect(0, 0, pageWidth, pageHeight, 'F');
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.35);
+    doc.rect(8, 8, pageWidth - 16, pageHeight - 16);
+  };
+
+  const drawHeaderForSubject = (subjectName: string, totalStudents: number): number => {
+    drawWhiteSheetFrame();
+
+    let y = 13;
+    if (insignia) {
+      try {
+        doc.addImage(insignia, getImgFormat(insignia), pageWidth / 2 - 6, y, 12, 12);
+        y += 14.5;
+      } catch {
+        y += 2;
+      }
+    }
+
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(31, 41, 55);
+    doc.text((schoolSettings.republica || 'REPÚBLICA DE ANGOLA').toUpperCase(), pageWidth / 2, y, { align: 'center' });
+    y += 3.6;
+
+    doc.setFont('Helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(75, 85, 99);
+    doc.text(schoolSettings.direccaoMunicipal || 'Ministério da Educação', pageWidth / 2, y, { align: 'center' });
+    y += 4.2;
+
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(17, 24, 39);
+    doc.text((schoolSettings.nomeEscola || 'INSTITUIÇÃO DE ENSINO').toUpperCase(), pageWidth / 2, y, { align: 'center' });
+    y += 4.5;
+
+    doc.setDrawColor(17, 24, 39);
+    doc.setLineWidth(0.45);
+    doc.line(14, y, pageWidth - 14, y);
+    y += 5;
+
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(17, 24, 39);
+    doc.text(`MINI PAUTA DE APROVEITAMENTO • ${periodLabel.toUpperCase()}`, pageWidth / 2, y, { align: 'center' });
+    y += 4.5;
+
+    // Bloco de identificação da Turma e Disciplina (Folha Branca)
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.25);
+    doc.rect(14, y, pageWidth - 28, 19, 'FD');
+
+    doc.setFontSize(8);
+    doc.setFont('Helvetica', 'bold');
+    doc.setTextColor(71, 85, 105);
+    doc.text('DISCIPLINA:', 17, y + 5.2);
+    doc.setFontSize(9.5);
+    doc.setTextColor(17, 24, 39);
+    doc.text(subjectName.toUpperCase(), 38, y + 5.2);
+
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text('ANO LECTIVO:', 145, y + 5.2);
+    doc.setTextColor(17, 24, 39);
+    doc.text(schoolSettings.anoLectivo || 'N/D', 169, y + 5.2);
+
+    doc.setFont('Helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(55, 65, 81);
+    doc.text(
+      `Turma: ${selectedClass.name}   |   Classe: ${selectedClass.level}   |   Turno: ${selectedClass.shift || 'N/D'}   |   Sala: ${selectedClass.room || 'N/D'}`,
+      17,
+      y + 11.2
+    );
+    doc.text(
+      `Subsistema: ${subsystem}${selectedClass.course ? `   |   Curso: ${selectedClass.course}` : ''}   |   Escala: 0–${maxScale} (Mín: ${threshold}v)   |   Alunos: ${totalStudents}`,
+      17,
+      y + 16.2
+    );
+
+    return y + 22;
+  };
+
+  sections.forEach((sec, sIdx) => {
+    if (sIdx > 0) doc.addPage();
+    const startY = drawHeaderForSubject(sec.subject, sec.stats.total);
+
+    const hasResultCol = typeof sec.resultCol === 'number';
+    const compactRows = sec.rows.length > 26;
+
+    autoTable(doc, {
+      startY,
+      head: [sec.headers],
+      body: sec.rows,
+      theme: 'grid',
+      margin: { left: 14, right: 14, top: 14, bottom: 16 },
+      styles: {
+        font: 'Helvetica',
+        fontSize: compactRows ? 7.3 : 8,
+        cellPadding: compactRows ? 1.5 : 2,
+        textColor: [17, 24, 39],
+        fillColor: [255, 255, 255],
+        lineColor: [203, 213, 225],
+        lineWidth: 0.2,
+        halign: 'center',
+        valign: 'middle',
+      },
+      headStyles: {
+        fillColor: [248, 250, 252],
+        textColor: [17, 24, 39],
+        fontStyle: 'bold',
+        fontSize: 7.6,
+        lineColor: [148, 163, 184],
+        lineWidth: 0.25,
+      },
+      columnStyles: {
+        0: { cellWidth: 9 },
+        1: { halign: 'left', fontStyle: 'bold' },
+      },
+      willDrawPage: (data) => {
+        if (data.pageNumber > 1) {
+          drawWhiteSheetFrame();
+        }
+      },
+      didParseCell: (data) => {
+        if (data.section === 'body') {
+          const valStr = String(data.cell.raw || '');
+          if (data.column.index >= sec.gradeStartCol && data.column.index <= sec.gradeEndCol) {
+            const num = parseFloat(valStr.replace(',', '.'));
+            if (!isNaN(num) && valStr !== '-') {
+              if (num < threshold) {
+                data.cell.styles.textColor = [190, 18, 60];
+                data.cell.styles.fontStyle = 'bold';
+              } else if (data.column.index === sec.gradeEndCol) {
+                data.cell.styles.fontStyle = 'bold';
+                data.cell.styles.textColor = [17, 24, 39];
+              }
+            }
+          }
+          if (hasResultCol && data.column.index === sec.resultCol) {
+            data.cell.styles.fontStyle = 'bold';
+            const lower = valStr.toLowerCase();
+            if (lower.includes('aprovado') || lower === 'apto') {
+              data.cell.styles.textColor = [4, 120, 87];
+            } else if (lower.includes('reprovado') || lower === 'n/apto') {
+              data.cell.styles.textColor = [190, 18, 60];
+            } else {
+              data.cell.styles.textColor = [100, 116, 139];
+            }
+          }
+        }
+      },
+    });
+
+    let finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || startY + 70;
+    if (finalY > pageHeight - 52) {
+      doc.addPage();
+      drawWhiteSheetFrame();
+      finalY = 20;
+    } else {
+      finalY += 6;
+    }
+
+    // Quadro resumo da disciplina
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.25);
+    doc.rect(14, finalY, pageWidth - 28, 12, 'FD');
+
+    doc.setFont('Helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(30, 41, 59);
+    const summaryText = `RESUMO DA DISCIPLINA:   Total: ${sec.stats.total}   |   Positivas / Aprovados: ${sec.stats.passed}   |   Negativas / Reprovados: ${sec.stats.failed}${sec.stats.dropped > 0 ? `   |   Desistentes: ${sec.stats.dropped}` : ''}   |   Aproveitamento: ${sec.stats.passRate}`;
+    doc.text(summaryText, pageWidth / 2, finalY + 7.2, { align: 'center' });
+
+    const sigTop = Math.max(finalY + 20, pageHeight - 40);
+    doc.setFont('Helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(55, 65, 81);
+    doc.text(`Emitido em ${todayStr}`, pageWidth - 14, sigTop - 6, { align: 'right' });
+
+    const sigCols = [
+      { title: 'O Professor da Disciplina', name: '' },
+      { title: 'O Subdirector Pedagógico', name: schoolSettings.subdirectorName || '' },
+      { title: 'O Director da Escola', name: schoolSettings.directorName || '' },
+    ];
+    const colW = (pageWidth - 28) / 3;
+    sigCols.forEach((sig, cIdx) => {
+      const cx = 14 + cIdx * colW + colW / 2;
+      doc.setFont('Helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(17, 24, 39);
+      doc.text(sig.title, cx, sigTop, { align: 'center' });
+      doc.setDrawColor(148, 163, 184);
+      doc.line(cx - 24, sigTop + 12, cx + 24, sigTop + 12);
+      if (sig.name) {
+        doc.setFontSize(7.2);
+        doc.text(sig.name.toUpperCase(), cx, sigTop + 16, { align: 'center' });
+      }
+      doc.setFont('Helvetica', 'normal');
+      doc.setFontSize(6.5);
+      doc.setTextColor(100, 116, 139);
+      doc.text('(Assinatura legível)', cx, sigTop + (sig.name ? 20 : 16), { align: 'center' });
+    });
+  });
+
+  doc.save(filename);
+}
+
