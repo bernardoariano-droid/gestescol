@@ -12791,32 +12791,110 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
   }, [classStudents, selectedSubject, getGrade, selectedClass?.level, gradeScale.threshold]);
 
   const handleExportExcel = () => {
-    const data = summaryRows.map(({ student, mt1, mt2, mt3, examGrade, recGrade, annual, isApproved }, index) => {
-      const row: any = {
-        'Nº': index + 1,
-        'Nome do Aluno': student.name,
-        'MT1': mt1.toFixed(1),
-        'MT2': mt2.toFixed(1),
-        'MT3': mt3.toFixed(1),
-      };
-      if (isExam) {
-        row['Nota de Exame'] = examGrade > 0 ? examGrade.toFixed(1) : '-';
-      }
-      row['Média Final'] = annual.toFixed(1);
-      if (isExam) {
-        row['Nota de Recurso (REC)'] = recGrade > 0 ? recGrade.toFixed(1) : '-';
-      }
-      row['Resultado'] = isApproved ? 'Aprovado' : 'Reprovado';
-      return row;
-    });
+    if (!selectedClass || !selectedSubject) {
+      showToast?.('Seleccione uma turma e disciplina primeiro.', 'warning');
+      return;
+    }
+    const safeClass = selectedClass.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const safeSubject = selectedSubject.replace(/[^a-zA-Z0-9_-]+/g, '_');
+
+    let data: Record<string, any>[] = [];
+    let fileSuffix = 'Resumo_Anual';
+
+    if (viewMode === 'summary') {
+      data = summaryRows.map(({ student, mt1, mt2, mt3, examGrade, recGrade, annual, isApproved }, index) => {
+        const row: any = {
+          'Nº': index + 1,
+          'Nome do Aluno': student.name,
+          'MT1': mt1.toFixed(1),
+          'MT2': mt2.toFixed(1),
+          'MT3': mt3.toFixed(1),
+        };
+        if (isExam) {
+          row['Nota de Exame'] = examGrade > 0 ? examGrade.toFixed(1) : '-';
+        }
+        row['Média Final'] = annual.toFixed(1);
+        if (isExam) {
+          row['Nota de Recurso (REC)'] = recGrade > 0 ? recGrade.toFixed(1) : '-';
+        }
+        row['Resultado'] = isApproved ? 'Aprovado' : 'Reprovado';
+        return row;
+      });
+    } else if (selectedPeriod === 'Exame') {
+      fileSuffix = 'Exame';
+      data = classStudents.map((student, index) => {
+        const mt1 = calculateMT(student.id, selectedSubject, '1º Trimestre', getLocalOrGrade, selectedClass.level);
+        const mt2 = calculateMT(student.id, selectedSubject, '2º Trimestre', getLocalOrGrade, selectedClass.level);
+        const mt3 = calculateMT(student.id, selectedSubject, '3º Trimestre', getLocalOrGrade, selectedClass.level);
+        const exame = getLocalOrGrade(student.id, selectedSubject, 'Exame', 'Exame') || getLocalOrGrade(student.id, selectedSubject, 'Exame', 'NPT');
+        const mfd = calculateAnnual(student.id, selectedSubject, getLocalOrGrade, selectedClass.level);
+        return {
+          'Nº': index + 1,
+          'Nome do Aluno': student.name,
+          'MT1': formatGrade(mt1),
+          'MT2': formatGrade(mt2),
+          'MT3 (CAP)': formatGrade(mt3),
+          'Nota de Exame': exame > 0 ? formatGrade(exame) : '-',
+          'Média Final (MFD)': formatGrade(mfd),
+        };
+      });
+    } else if (selectedPeriod === 'Recurso') {
+      fileSuffix = 'Recurso';
+      data = classStudents.map((student, index) => {
+        const mt1 = calculateMT(student.id, selectedSubject, '1º Trimestre', getLocalOrGrade, selectedClass.level);
+        const mt2 = calculateMT(student.id, selectedSubject, '2º Trimestre', getLocalOrGrade, selectedClass.level);
+        const mt3 = calculateMT(student.id, selectedSubject, '3º Trimestre', getLocalOrGrade, selectedClass.level);
+        const exame = getLocalOrGrade(student.id, selectedSubject, 'Exame', 'Exame') || getLocalOrGrade(student.id, selectedSubject, 'Exame', 'NPT');
+        const mfd = calculateAnnual(student.id, selectedSubject, getLocalOrGrade, selectedClass.level);
+        const rec = getLocalOrGrade(student.id, selectedSubject, 'Recurso', 'REC') || getLocalOrGrade(student.id, selectedSubject, 'Recurso', 'Exame') || getLocalOrGrade(student.id, selectedSubject, 'Exame', 'REC');
+        return {
+          'Nº': index + 1,
+          'Nome do Aluno': student.name,
+          'MT1': formatGrade(mt1),
+          'MT2': formatGrade(mt2),
+          'MT3 (CAP)': formatGrade(mt3),
+          'Nota Exame': exame > 0 ? formatGrade(exame) : '-',
+          'Média Final (MFD)': formatGrade(mfd),
+          'Nota Recurso (REC)': rec > 0 ? formatGrade(rec) : '-',
+        };
+      });
+    } else {
+      fileSuffix = selectedPeriod.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const isExam3rd = isExam && selectedPeriod === '3º Trimestre';
+      data = classStudents.map((student, index) => {
+        const ac1 = getLocalOrGrade(student.id, selectedSubject, selectedPeriod, 'AC1');
+        const ac2 = getLocalOrGrade(student.id, selectedSubject, selectedPeriod, 'AC2');
+        const ac3 = getLocalOrGrade(student.id, selectedSubject, selectedPeriod, 'AC3');
+        const mac = getLocalOrGrade(student.id, selectedSubject, selectedPeriod, 'MAC');
+        const npt = getLocalOrGrade(student.id, selectedSubject, selectedPeriod, 'NPT');
+        const exame = getLocalOrGrade(student.id, selectedSubject, 'Exame', 'Exame') || getLocalOrGrade(student.id, selectedSubject, 'Exame', 'NPT');
+        const mt = calculateMT(student.id, selectedSubject, selectedPeriod, getLocalOrGrade, selectedClass.level);
+        const row: Record<string, any> = {
+          'Nº': index + 1,
+          'Nome do Aluno': student.name,
+          'AC1': ac1,
+          'AC2': ac2,
+          'AC3': ac3,
+          'MAC': mac,
+        };
+        if (isExam3rd) {
+          row['Nota de Exame'] = exame > 0 ? formatGrade(exame) : '-';
+          row['MT3 (CAP)'] = formatGrade(mt);
+        } else {
+          row['NPT'] = npt;
+          row['MT'] = formatGrade(mt);
+        }
+        return row;
+      });
+    }
 
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Mini-Pauta");
-    XLSX.writeFile(wb, `Mini_Pauta_${selectedClass?.name}_${selectedSubject}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, 'Mini-Pauta');
+    XLSX.writeFile(wb, `Mini_Pauta_${safeClass}_${safeSubject}_${fileSuffix}.xlsx`);
   };
 
-  const handleExportClassMiniPautasA4PDF = async () => {
+  const handleExportMiniPautasA4PDF = async (exportScope: 'subject' | 'all' = 'subject') => {
     if (!selectedClass) {
       showToast?.('Seleccione uma turma primeiro.', 'warning');
       return;
@@ -12829,6 +12907,12 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
       showToast?.('Nenhuma disciplina configurada para esta turma.', 'warning');
       return;
     }
+    if (exportScope === 'subject' && !selectedSubject) {
+      showToast?.('Seleccione uma disciplina para exportar.', 'warning');
+      return;
+    }
+
+    const targetSubjects = exportScope === 'subject' ? [selectedSubject] : subjects;
 
     setIsExportingPdf(true);
     try {
@@ -12837,7 +12921,7 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
       const maxScale = gradeScale.max;
       const subsystem = inferClassSubsystem(selectedClass);
 
-      const sections: MiniPautaPdfSubjectSection[] = subjects.map((subject) => {
+      const sections: MiniPautaPdfSubjectSection[] = targetSubjects.map((subject) => {
         let passed = 0;
         let failed = 0;
         let dropped = 0;
@@ -13035,7 +13119,12 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
 
       const periodLabel = viewMode === 'summary' ? 'Resumo Anual' : selectedPeriod;
       const safeClass = selectedClass.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const safeSubject = selectedSubject.replace(/[^a-zA-Z0-9_-]+/g, '_');
       const safePeriod = periodLabel.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const pdfFilename =
+        exportScope === 'subject'
+          ? `MiniPauta_A4_${safeClass}_${safeSubject}_${safePeriod}.pdf`
+          : `MiniPautas_A4_${safeClass}_Todas_Disciplinas_${safePeriod}.pdf`;
 
       generateMiniPautasA4PDF({
         selectedClass,
@@ -13046,10 +13135,14 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
         sections,
         schoolSettings,
         insignia,
-        filename: `MiniPautas_A4_${safeClass}_${safePeriod}.pdf`,
+        filename: pdfFilename,
       });
 
-      showToast?.(`PDF Folha Branca A4 da turma "${selectedClass.name}" (${subjects.length} disciplinas) exportado com sucesso!`, 'success');
+      if (exportScope === 'subject') {
+        showToast?.(`Mini-Pauta da disciplina "${selectedSubject}" (${selectedClass.name}) exportada em PDF Folha Branca A4!`, 'success');
+      } else {
+        showToast?.(`PDF Folha Branca A4 da turma "${selectedClass.name}" (${subjects.length} disciplinas) exportado com sucesso!`, 'success');
+      }
     } catch (err) {
       console.error('Erro ao exportar Mini-Pautas A4:', err);
       showToast?.('Erro ao gerar o PDF A4 das Mini-Pautas.', 'error');
@@ -13143,13 +13236,32 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
                   Lançar Notas
                 </button>
                 <button
-                  onClick={handleExportClassMiniPautasA4PDF}
+                  onClick={() => handleExportMiniPautasA4PDF('subject')}
                   disabled={isExportingPdf}
                   className="bg-white border-2 border-neutral-900 text-neutral-900 hover:bg-neutral-50 disabled:opacity-50 px-5 py-3 rounded-2xl font-black flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer"
-                  title="Exportar todas as Mini-Pautas da turma em PDF Folha Branca A4"
+                  title={`Exportar Mini-Pauta da disciplina ${selectedSubject} em PDF Folha Branca A4`}
                 >
                   <FileDown size={18} />
-                  {isExportingPdf ? 'A gerar PDF...' : 'PDF A4 por Turma'}
+                  {isExportingPdf ? 'A gerar PDF...' : `PDF A4 (${selectedSubject || 'Disciplina'})`}
+                </button>
+                {subjects.length > 1 && (
+                  <button
+                    onClick={() => handleExportMiniPautasA4PDF('all')}
+                    disabled={isExportingPdf}
+                    className="bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-50 disabled:opacity-50 px-4 py-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                    title="Exportar PDF A4 com todas as disciplinas da turma (uma folha por disciplina)"
+                  >
+                    <FileDown size={16} />
+                    Todas Disciplinas
+                  </button>
+                )}
+                <button 
+                  onClick={handleExportExcel}
+                  className="bg-emerald-50 text-emerald-700 px-5 py-3 rounded-2xl font-black flex items-center justify-center gap-2 hover:bg-emerald-100 transition-all active:scale-95 cursor-pointer"
+                  title={`Exportar Excel da disciplina ${selectedSubject}`}
+                >
+                  <FileDown size={18} />
+                  Excel
                 </button>
                 <button 
                   onClick={() => window.print()}
@@ -13180,17 +13292,29 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
           {viewMode === 'summary' && (
             <div className="flex flex-wrap gap-3">
               <button 
-                onClick={handleExportClassMiniPautasA4PDF}
+                onClick={() => handleExportMiniPautasA4PDF('subject')}
                 disabled={isExportingPdf}
                 className="bg-white border-2 border-neutral-900 text-neutral-900 hover:bg-neutral-50 disabled:opacity-50 px-6 py-3 rounded-2xl font-black flex items-center justify-center gap-2.5 transition-all active:scale-95 shadow-sm cursor-pointer"
-                title="Exportar todas as Mini-Pautas da turma em PDF Folha Branca A4"
+                title={`Exportar Mini-Pauta da disciplina ${selectedSubject} em PDF Folha Branca A4`}
               >
                 <FileDown size={20} />
-                {isExportingPdf ? 'A gerar PDF...' : 'PDF Folha Branca A4 (Turma)'}
+                {isExportingPdf ? 'A gerar PDF...' : `PDF A4 (${selectedSubject || 'Disciplina'})`}
               </button>
+              {subjects.length > 1 && (
+                <button 
+                  onClick={() => handleExportMiniPautasA4PDF('all')}
+                  disabled={isExportingPdf}
+                  className="bg-white border border-neutral-200 text-neutral-700 hover:bg-neutral-50 disabled:opacity-50 px-5 py-3 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer"
+                  title="Exportar PDF A4 com todas as disciplinas da turma (uma folha por disciplina)"
+                >
+                  <FileDown size={16} />
+                  Todas Disciplinas
+                </button>
+              )}
               <button 
                 onClick={handleExportExcel}
                 className="bg-emerald-50 text-emerald-600 px-6 py-3.5 rounded-2xl font-black flex items-center justify-center gap-3 hover:bg-emerald-100 transition-all active:scale-95 cursor-pointer"
+                title={`Exportar Excel da disciplina ${selectedSubject}`}
               >
                 <FileDown size={20} />
                 Excel
