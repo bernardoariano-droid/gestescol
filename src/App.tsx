@@ -131,6 +131,19 @@ import {
   YearRolloverPreview,
 } from './academicYears';
 import { AcademicYearManagerPanel } from './AcademicYearPanel';
+import {
+  compactGrades,
+  encodeGradesCompact,
+  getGradeKey,
+  isGradesStoredInIndexedDB,
+  isMeaningfulGrade,
+  loadGradesFromIndexedDB,
+  loadGradesFromLocalStorage,
+  clearGradesIndexedDB,
+  safeLocalStorageRemoveItem,
+  safeLocalStorageSetItem,
+  saveGradesToStorage,
+} from './gradeStorage';
 
 // Utility for tailwind classes
 function cn(...inputs: ClassValue[]) {
@@ -1117,10 +1130,25 @@ export default function App() {
     const saved = localStorage.getItem('edugest_expenses');
     return saved ? JSON.parse(saved) : INITIAL_EXPENSES;
   });
-  const [grades, setGrades] = useState<Grade[]>(() => {
-    const saved = localStorage.getItem('edugest_grades');
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [grades, setGrades] = useState<Grade[]>(() => loadGradesFromLocalStorage());
+  const gradesHydratedRef = useRef<boolean>(!isGradesStoredInIndexedDB());
+  useEffect(() => {
+    if (!isGradesStoredInIndexedDB()) {
+      gradesHydratedRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    loadGradesFromIndexedDB().then(stored => {
+      if (cancelled) return;
+      gradesHydratedRef.current = true;
+      if (stored && stored.length > 0) {
+        setGrades(prev => (prev.length === 0 ? stored : prev));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [absences, setAbsences] = useState<AbsenceRecord[]>(() => {
     try {
       const saved = localStorage.getItem('edugest_absences');
@@ -1160,8 +1188,12 @@ export default function App() {
   });
 
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(() => {
-    const saved = localStorage.getItem('edugest_audit_logs');
-    return saved ? JSON.parse(saved) : [];
+    try {
+      const saved = localStorage.getItem('edugest_audit_logs');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
   });
 
   const logAuditEvent = (action: string, details?: string, userOverride?: SystemUser | null) => {
@@ -1178,8 +1210,8 @@ export default function App() {
       details
     };
     setAuditLogs(prev => {
-      const updated = [newLog, ...prev].slice(0, 500);
-      localStorage.setItem('edugest_audit_logs', JSON.stringify(updated));
+      const updated = [newLog, ...prev].slice(0, 200);
+      safeLocalStorageSetItem('edugest_audit_logs', JSON.stringify(updated));
       return updated;
     });
   };
@@ -1302,10 +1334,26 @@ export default function App() {
         });
         const syncSlice = <T,>(key: string, next: T[] | undefined, setter: React.Dispatch<React.SetStateAction<T[]>>) => {
           if (!Array.isArray(next)) return;
+          if (key === 'edugest_grades') {
+            const compacted = compactGrades(next as unknown as Grade[]);
+            const encoded = encodeGradesCompact(compacted);
+            let prevRaw: string | null = null;
+            try {
+              prevRaw = localStorage.getItem(key);
+            } catch {
+              prevRaw = null;
+            }
+            if (prevRaw !== encoded || isGradesStoredInIndexedDB()) {
+              gradesHydratedRef.current = true;
+              setter(compacted as unknown as T[]);
+              saveGradesToStorage(compacted);
+            }
+            return;
+          }
           const nextJson = JSON.stringify(next);
           if (localStorage.getItem(key) !== nextJson) {
             setter(next);
-            localStorage.setItem(key, nextJson);
+            safeLocalStorageSetItem(key, nextJson);
           }
         };
         syncSlice('edugest_schools', cloudData.schools, setSchools);
@@ -1341,7 +1389,7 @@ export default function App() {
       };
       setSyncQueue(prev => {
         const cleaned = validateAndCleanSyncQueue([...prev, newItem]);
-        localStorage.setItem('edugest_sync_queue', JSON.stringify(cleaned));
+        safeLocalStorageSetItem('edugest_sync_queue', JSON.stringify(cleaned));
         return cleaned;
       });
       showToast(`Guardado localmente (Modo Offline): ${description}`, 'info');
@@ -1361,7 +1409,7 @@ export default function App() {
         };
         setSyncQueue(prev => {
           const cleaned = validateAndCleanSyncQueue([...prev, newItem]);
-          localStorage.setItem('edugest_sync_queue', JSON.stringify(cleaned));
+          safeLocalStorageSetItem('edugest_sync_queue', JSON.stringify(cleaned));
           return cleaned;
         });
         showToast(`Fila de sincronização (Guardado local devido a erro): ${description}`, 'warning');
@@ -1433,12 +1481,12 @@ export default function App() {
       if (cleanQueue.length !== syncQueue.length) {
         console.log(`[Sync Integrity] Fila de sincronização otimizada: de ${syncQueue.length} para ${cleanQueue.length} itens.`);
         setSyncQueue(cleanQueue);
-        localStorage.setItem('edugest_sync_queue', JSON.stringify(cleanQueue));
+        safeLocalStorageSetItem('edugest_sync_queue', JSON.stringify(cleanQueue));
       }
 
       if (cleanQueue.length === 0) {
         setIsSyncing(false);
-        localStorage.removeItem('edugest_sync_queue');
+        safeLocalStorageRemoveItem('edugest_sync_queue');
         return;
       }
 
@@ -1464,11 +1512,11 @@ export default function App() {
         
         setSyncQueue(failedItems);
         if (failedItems.length > 0) {
-          localStorage.setItem('edugest_sync_queue', JSON.stringify(failedItems));
+          safeLocalStorageSetItem('edugest_sync_queue', JSON.stringify(failedItems));
           showToast(`Sincronização parcial: ${failedItems.length} alterações ainda pendentes. Agendada retentativa com backoff...`, 'warning');
           setSyncRetryCount(prev => prev + 1);
         } else {
-          localStorage.removeItem('edugest_sync_queue');
+          safeLocalStorageRemoveItem('edugest_sync_queue');
           showToast('Sincronização concluída! Todos os dados integrados com o Supabase com sucesso.', 'success');
           setSyncRetryCount(0);
         }
@@ -1774,15 +1822,17 @@ export default function App() {
       setAuditLogs([]);
 
       // 3. Limpar localStorage para garantir persistência local nula
-      localStorage.setItem('edugest_schools', JSON.stringify([]));
-      localStorage.setItem('edugest_classes', JSON.stringify([]));
-      localStorage.setItem('edugest_students', JSON.stringify([]));
-      localStorage.setItem('edugest_teachers', JSON.stringify([]));
-      localStorage.setItem('edugest_grades', JSON.stringify([]));
-      localStorage.setItem('edugest_payments', JSON.stringify([]));
-      localStorage.setItem('edugest_expenses', JSON.stringify([]));
-      localStorage.setItem('edugest_announcements', JSON.stringify([]));
-      localStorage.setItem('edugest_audit_logs', JSON.stringify([]));
+      safeLocalStorageSetItem('edugest_schools', JSON.stringify([]));
+      safeLocalStorageSetItem('edugest_classes', JSON.stringify([]));
+      safeLocalStorageSetItem('edugest_students', JSON.stringify([]));
+      safeLocalStorageSetItem('edugest_teachers', JSON.stringify([]));
+      gradesHydratedRef.current = true;
+      saveGradesToStorage([]);
+      void clearGradesIndexedDB();
+      safeLocalStorageSetItem('edugest_payments', JSON.stringify([]));
+      safeLocalStorageSetItem('edugest_expenses', JSON.stringify([]));
+      safeLocalStorageSetItem('edugest_announcements', JSON.stringify([]));
+      safeLocalStorageSetItem('edugest_audit_logs', JSON.stringify([]));
 
       // 4. Se houver um utilizador actual logado no navegador, vamos reinserir apenas o seu perfil
       // na tabela remota para ele não perder o acesso ao painel de administração remota
@@ -1801,10 +1851,10 @@ export default function App() {
           }
         });
         setUsers([currentUser]);
-        localStorage.setItem('edugest_users', JSON.stringify([currentUser]));
+        safeLocalStorageSetItem('edugest_users', JSON.stringify([currentUser]));
       } else {
         setUsers([]);
-        localStorage.setItem('edugest_users', JSON.stringify([]));
+        safeLocalStorageSetItem('edugest_users', JSON.stringify([]));
       }
 
       logAuditEvent('Limpeza Total', 'Todas as escolas, turmas, alunos e demais dados foram totalmente limpos do Supabase e do armazenamento local.');
@@ -2909,56 +2959,57 @@ export default function App() {
 
   // Save each slice independently and debounced to avoid blocking UI thread on unrelated updates
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_students', JSON.stringify(students)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_students', JSON.stringify(students)), 200);
     return () => clearTimeout(t);
   }, [students]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_classes', JSON.stringify(classes)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_classes', JSON.stringify(classes)), 200);
     return () => clearTimeout(t);
   }, [classes]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_teachers', JSON.stringify(teachers)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_teachers', JSON.stringify(teachers)), 200);
     return () => clearTimeout(t);
   }, [teachers]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_payments', JSON.stringify(payments)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_payments', JSON.stringify(payments)), 200);
     return () => clearTimeout(t);
   }, [payments]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_expenses', JSON.stringify(expenses)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_expenses', JSON.stringify(expenses)), 200);
     return () => clearTimeout(t);
   }, [expenses]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_grades', JSON.stringify(grades)), 250);
+    if (!gradesHydratedRef.current) return;
+    const t = setTimeout(() => saveGradesToStorage(grades), 250);
     return () => clearTimeout(t);
   }, [grades]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_users', JSON.stringify(users)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_users', JSON.stringify(users)), 200);
     return () => clearTimeout(t);
   }, [users]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_templates', JSON.stringify(templates)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_templates', JSON.stringify(templates)), 200);
     return () => clearTimeout(t);
   }, [templates]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_view_configs', JSON.stringify(viewConfigs)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_view_configs', JSON.stringify(viewConfigs)), 200);
     return () => clearTimeout(t);
   }, [viewConfigs]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_school_settings', JSON.stringify(schoolSettings)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_school_settings', JSON.stringify(schoolSettings)), 200);
     return () => clearTimeout(t);
   }, [schoolSettings]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_schools', JSON.stringify(schools)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_schools', JSON.stringify(schools)), 200);
     return () => clearTimeout(t);
   }, [schools]);
   useEffect(() => {
-    const t = setTimeout(() => localStorage.setItem('edugest_announcements', JSON.stringify(announcements)), 200);
+    const t = setTimeout(() => safeLocalStorageSetItem('edugest_announcements', JSON.stringify(announcements)), 200);
     return () => clearTimeout(t);
   }, [announcements]);
   useEffect(() => {
     if (selectedSchoolId) {
-      localStorage.setItem('edugest_selected_school_id', selectedSchoolId);
+      safeLocalStorageSetItem('edugest_selected_school_id', selectedSchoolId);
     }
   }, [selectedSchoolId]);
 
@@ -2996,30 +3047,77 @@ export default function App() {
       schoolId: g.schoolId || targetSchoolId,
       academicYear: g.academicYear || activeAcademicYear
     }));
-    registerAcademicYearEntities({ grades: withSchoolId });
 
+    const existingMap = new Map<string, Grade>();
+    for (let i = 0; i < grades.length; i++) {
+      const g = grades[i];
+      existingMap.set(getGradeKey(g), g);
+    }
+
+    const changedGrades: Grade[] = [];
+    const seenChangeKeys = new Map<string, number>();
+    const recordChange = (g: Grade) => {
+      const k = getGradeKey(g);
+      const idx = seenChangeKeys.get(k);
+      if (idx !== undefined) {
+        changedGrades[idx] = g;
+      } else {
+        seenChangeKeys.set(k, changedGrades.length);
+        changedGrades.push(g);
+      }
+    };
+
+    for (let i = 0; i < withSchoolId.length; i++) {
+      const g = withSchoolId[i];
+      const key = getGradeKey(g);
+      const prev = existingMap.get(key);
+      if (isMeaningfulGrade(g)) {
+        const changed =
+          !prev ||
+          Number(prev.value) !== Number(g.value) ||
+          (prev.notaExame ?? null) !== (g.notaExame ?? null) ||
+          (prev.notaRecurso ?? null) !== (g.notaRecurso ?? null) ||
+          (prev.schoolId || '') !== (g.schoolId || '') ||
+          (prev.academicYear || '') !== (g.academicYear || '');
+        if (changed) recordChange(g);
+      } else if (prev && isMeaningfulGrade(prev)) {
+        // Explicit reset from non-zero to 0: propagate 0 to backend and remove locally.
+        recordChange({ ...g, value: 0 });
+      }
+    }
+
+    gradesHydratedRef.current = true;
     setGrades(prevGrades => {
       const updatedMap = new Map<string, Grade>();
-      // 1. Preserve existing grades
-      prevGrades.forEach(g => {
-        const key = `${g.studentId}_${g.subjectId}_${g.period}_${g.type}`;
-        updatedMap.set(key, g);
-      });
-      // 2. Overwrite / insert new grades
-      withSchoolId.forEach(g => {
-        const key = `${g.studentId}_${g.subjectId}_${g.period}_${g.type}`;
-        updatedMap.set(key, g);
-      });
-      const merged = Array.from(updatedMap.values());
-      localStorage.setItem('edugest_grades', JSON.stringify(merged));
-      return merged;
+      for (let i = 0; i < prevGrades.length; i++) {
+        const g = prevGrades[i];
+        if (isMeaningfulGrade(g)) {
+          updatedMap.set(getGradeKey(g), g);
+        }
+      }
+      for (let i = 0; i < withSchoolId.length; i++) {
+        const g = withSchoolId[i];
+        const key = getGradeKey(g);
+        if (isMeaningfulGrade(g)) {
+          updatedMap.set(key, g);
+        } else {
+          updatedMap.delete(key);
+        }
+      }
+      return Array.from(updatedMap.values());
     });
 
-    showToast('Notas enviadas e guardadas com sucesso no backend!', 'success');
-    sendGradesToBackend(withSchoolId).catch(err => {
+    if (changedGrades.length === 0) {
+      showToast('Nenhuma alteração de nota para guardar.', 'info');
+      return;
+    }
+
+    registerAcademicYearEntities({ grades: changedGrades.filter(isMeaningfulGrade) });
+    showToast('Notas enviadas e guardadas com sucesso!', 'success');
+    sendGradesToBackend(changedGrades).catch(err => {
       console.warn('Erro ao enviar notas ao backend:', err);
     });
-    queueSyncAction('ACTUALIZAR_NOTAS', 'Actualização de pauta de notas', withSchoolId);
+    queueSyncAction('ACTUALIZAR_NOTAS', 'Actualização de pauta de notas', changedGrades);
   };
 
   const onAddUser = (user: SystemUser) => {
@@ -4620,7 +4718,7 @@ export default function App() {
                     const cleanQueue = validateAndCleanSyncQueue(syncQueue);
                     if (cleanQueue.length !== syncQueue.length) {
                       setSyncQueue(cleanQueue);
-                      localStorage.setItem('edugest_sync_queue', JSON.stringify(cleanQueue));
+                      safeLocalStorageSetItem('edugest_sync_queue', JSON.stringify(cleanQueue));
                     }
 
                     let successCount = 0;
@@ -4640,11 +4738,11 @@ export default function App() {
                     setIsSyncing(false);
                     
                     if (failedItems.length > 0) {
-                      localStorage.setItem('edugest_sync_queue', JSON.stringify(failedItems));
+                      safeLocalStorageSetItem('edugest_sync_queue', JSON.stringify(failedItems));
                       showToast(`Sincronização parcial: ${failedItems.length} restantes.`, 'warning');
                       setSyncRetryCount(prev => prev + 1);
                     } else {
-                      localStorage.removeItem('edugest_sync_queue');
+                      safeLocalStorageRemoveItem('edugest_sync_queue');
                       showToast('Todos os dados sincronizados com sucesso!', 'success');
                       setSyncRetryCount(0);
                     }
@@ -8438,25 +8536,7 @@ function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, tea
     if (!selectedClass) return;
     const period = activeTab === '1T' ? '1º Trimestre' : activeTab === '2T' ? '2º Trimestre' : '3º Trimestre';
     const studentIdSet = new Set(classStudents.map(s => s.id));
-    const scopedGrades = grades.filter(g => studentIdSet.has(g.studentId) && g.period === period);
-    const existingKeys = new Set(scopedGrades.map(g => `${g.studentId}::${g.subjectId}::${g.period}::${g.type}`));
-
-    classStudents.forEach(student => {
-      subjects.forEach(subject => {
-        (['AC1', 'AC2', 'AC3', 'MAC', 'NPT'] as const).forEach(type => {
-          const key = `${student.id}::${subject}::${period}::${type}`;
-          if (!existingKeys.has(key)) {
-            scopedGrades.push({
-              studentId: student.id,
-              subjectId: subject,
-              period: period as any,
-              type,
-              value: getGrade(student.id, subject, period, type)
-            });
-          }
-        });
-      });
-    });
+    const scopedGrades = grades.filter(g => studentIdSet.has(g.studentId) && g.period === period && isMeaningfulGrade(g));
     setLocalGrades(scopedGrades);
     setIsEditingGrades(true);
   };
@@ -12636,26 +12716,7 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
 
   const handleStartEditing = () => {
     const studentIdSet = new Set(classStudents.map(s => s.id));
-    const currentGrades = grades.filter(g => studentIdSet.has(g.studentId) && g.subjectId === selectedSubject);
-    const existingKeys = new Set(
-      currentGrades.map(g => `${g.studentId}::${g.subjectId}::${g.period}::${g.type}`)
-    );
-
-    classStudents.forEach(student => {
-      (['AC1', 'AC2', 'AC3', 'MAC', 'NPT', 'Exame', 'REC'] as const).forEach(type => {
-        const key = `${student.id}::${selectedSubject}::${selectedPeriod}::${type}`;
-        if (!existingKeys.has(key)) {
-          existingKeys.add(key);
-          currentGrades.push({
-            studentId: student.id,
-            subjectId: selectedSubject,
-            period: selectedPeriod as any,
-            type,
-            value: getGrade(student.id, selectedSubject, selectedPeriod, type as any)
-          });
-        }
-      });
-    });
+    const currentGrades = grades.filter(g => studentIdSet.has(g.studentId) && g.subjectId === selectedSubject && isMeaningfulGrade(g));
     setLocalGrades(currentGrades);
     setIsEditing(true);
   };
