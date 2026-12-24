@@ -513,54 +513,82 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
           const targetSchoolId = cleanSchoolId(list[0]?.schoolId) || 's1';
           await ensureSchoolExists(targetSchoolId);
 
-          const payloads = list.map((g: any) => {
+          const rawPayloads = list.map((g: any) => {
+            const parsedVal = typeof g.value === 'number' ? g.value : parseFloat(g.value || '0');
+            const safeValue = Number.isFinite(parsedVal) ? parsedVal : 0;
             const item: any = {
               student_id: g.studentId || g.student_id,
               subject_id: g.subjectId || g.subject_id,
               period: g.period,
               type: g.type,
-              value: typeof g.value === 'number' ? g.value : parseFloat(g.value || '0'),
+              value: safeValue,
               school_id: cleanSchoolId(g.schoolId || g.school_id) || targetSchoolId
             };
-            if (g.notaExame !== undefined && g.notaExame !== null) {
-              item.nota_exame = typeof g.notaExame === 'number' ? g.notaExame : parseFloat(g.notaExame);
-            } else if (g.nota_exame !== undefined && g.nota_exame !== null) {
-              item.nota_exame = typeof g.nota_exame === 'number' ? g.nota_exame : parseFloat(g.nota_exame);
+            const rawExame = g.notaExame !== undefined && g.notaExame !== null
+              ? g.notaExame
+              : (g.nota_exame !== undefined && g.nota_exame !== null ? g.nota_exame : undefined);
+            if (rawExame !== undefined) {
+              const parsedExame = typeof rawExame === 'number' ? rawExame : parseFloat(rawExame);
+              if (Number.isFinite(parsedExame)) {
+                item.nota_exame = parsedExame;
+              }
             }
             return item;
           }).filter(p => p.student_id && p.subject_id && p.period && p.type);
+
+          // Deduplicate by composite conflict key to avoid PostgreSQL "cannot affect row a second time" error
+          const dedupMap = new Map<string, any>();
+          for (const p of rawPayloads) {
+            dedupMap.set(`${p.student_id}\0${p.subject_id}\0${p.period}\0${p.type}`, p);
+          }
+          let payloads = Array.from(dedupMap.values());
 
           if (payloads.length === 0) break;
 
           // Ensure all students referenced in grades exist in 'alunos' table so foreign key constraint never fails
           try {
             const uniqueStudentIds = Array.from(new Set(payloads.map(p => p.student_id)));
-            const { data: existingStudents } = await supabase.from('alunos').select('id').in('id', uniqueStudentIds);
-            const existingSet = new Set((existingStudents || []).map((s: any) => s.id));
+            const existingSet = new Set<string>();
+            for (let i = 0; i < uniqueStudentIds.length; i += 200) {
+              const idChunk = uniqueStudentIds.slice(i, i + 200);
+              const { data: existingStudents } = await supabase.from('alunos').select('id').in('id', idChunk);
+              (existingStudents || []).forEach((s: any) => existingSet.add(s.id));
+            }
             const missingStudents = uniqueStudentIds.filter(id => !existingSet.has(id));
 
             if (missingStudents.length > 0) {
-              const stubs = missingStudents.map(id => ({
-                id,
-                name: 'Estudante ' + id,
-                bi: 'N/A',
-                enrollment_status: 'Matriculado',
-                school_id: targetSchoolId
-              }));
-              await supabase.from('alunos').upsert(stubs, { onConflict: 'id', ignoreDuplicates: true });
+              for (let i = 0; i < missingStudents.length; i += 200) {
+                const stubs = missingStudents.slice(i, i + 200).map(id => ({
+                  id,
+                  name: 'Estudante ' + id,
+                  bi: 'N/A',
+                  enrollment_status: 'Matriculado',
+                  school_id: targetSchoolId
+                }));
+                await supabase.from('alunos').upsert(stubs, { onConflict: 'id', ignoreDuplicates: true });
+              }
             }
           } catch (studentErr) {
             console.warn('Aviso ao verificar alunos das notas:', studentErr);
           }
 
-          // 1. Try batch upsert on pautas
-          let { error } = await supabase.from('pautas').upsert(payloads, { onConflict: 'student_id,subject_id,period,type' });
+          // 1. Try batched upsert on pautas (200 rows/chunk)
+          const BATCH_SIZE = 200;
+          let error: any = null;
+          for (let i = 0; i < payloads.length; i += BATCH_SIZE) {
+            let chunk = payloads.slice(i, i + BATCH_SIZE);
+            let res = await supabase.from('pautas').upsert(chunk, { onConflict: 'student_id,subject_id,period,type' });
 
-          // If error indicates 'nota_exame' column does not exist, retry without nota_exame!
-          if (error && error.message && error.message.includes('nota_exame')) {
-            const cleanPayloads = payloads.map(({ nota_exame, ...rest }) => rest);
-            const resClean = await supabase.from('pautas').upsert(cleanPayloads, { onConflict: 'student_id,subject_id,period,type' });
-            error = resClean.error;
+            // If error indicates 'nota_exame' column does not exist, retry without nota_exame!
+            if (res.error && res.error.message && res.error.message.includes('nota_exame')) {
+              payloads = payloads.map(({ nota_exame, ...rest }) => rest);
+              chunk = payloads.slice(i, i + BATCH_SIZE);
+              res = await supabase.from('pautas').upsert(chunk, { onConflict: 'student_id,subject_id,period,type' });
+            }
+            if (res.error) {
+              error = res.error;
+              break;
+            }
           }
 
           if (error) {

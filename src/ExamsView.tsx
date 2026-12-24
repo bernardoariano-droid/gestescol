@@ -95,7 +95,8 @@ export function ExamsView({
   }, [selectedClassId, selectedSubject, grades]);
 
   const handleNoteChange = (studentId: string, val: number) => {
-    const clamped = Math.min(maxScale, Math.max(0, val));
+    const safeVal = Number.isFinite(val) ? val : 0;
+    const clamped = Math.min(maxScale, Math.max(0, safeVal));
     setLocalExamNotes(prev => ({
       ...prev,
       [studentId]: clamped
@@ -104,7 +105,8 @@ export function ExamsView({
   };
 
   const handleRecNoteChange = (studentId: string, val: number) => {
-    const clamped = Math.min(maxScale, Math.max(0, val));
+    const safeVal = Number.isFinite(val) ? val : 0;
+    const clamped = Math.min(maxScale, Math.max(0, safeVal));
     setLocalRecNotes(prev => ({
       ...prev,
       [studentId]: clamped
@@ -120,42 +122,47 @@ export function ExamsView({
 
     const newGradeEntries: Grade[] = [];
     classStudents.forEach(st => {
+      const prevExam = getGradeValue(st.id, selectedSubject, 'Exame', 'Exame') || 0;
       const note = localExamNotes[st.id] ?? 0;
-      newGradeEntries.push({
-        studentId: st.id,
-        subjectId: selectedSubject,
-        period: 'Exame',
-        type: 'Exame',
-        value: note,
-        notaExame: note,
-        schoolId: selectedClass?.schoolId
-      });
-      // Also provide compatibility with NPT under Exame period
-      newGradeEntries.push({
-        studentId: st.id,
-        subjectId: selectedSubject,
-        period: 'Exame',
-        type: 'NPT',
-        value: note,
-        notaExame: note,
-        schoolId: selectedClass?.schoolId
-      });
+      if (note > 0 || prevExam > 0) {
+        newGradeEntries.push({
+          studentId: st.id,
+          subjectId: selectedSubject,
+          period: 'Exame',
+          type: 'Exame',
+          value: note,
+          notaExame: note,
+          schoolId: selectedClass?.schoolId
+        });
+        // Also provide compatibility with NPT under Exame period
+        newGradeEntries.push({
+          studentId: st.id,
+          subjectId: selectedSubject,
+          period: 'Exame',
+          type: 'NPT',
+          value: note,
+          notaExame: note,
+          schoolId: selectedClass?.schoolId
+        });
+      }
 
+      const prevRec = getGradeValue(st.id, selectedSubject, 'Recurso', 'REC') || 0;
       const recNote = localRecNotes[st.id] ?? 0;
-      newGradeEntries.push({
-        studentId: st.id,
-        subjectId: selectedSubject,
-        period: 'Recurso',
-        type: 'REC',
-        value: recNote,
-        notaRecurso: recNote,
-        schoolId: selectedClass?.schoolId
-      });
+      if (recNote > 0 || prevRec > 0) {
+        newGradeEntries.push({
+          studentId: st.id,
+          subjectId: selectedSubject,
+          period: 'Recurso',
+          type: 'REC',
+          value: recNote,
+          notaRecurso: recNote,
+          schoolId: selectedClass?.schoolId
+        });
+      }
     });
 
     onUpdateGrades(newGradeEntries);
     setIsSaved(true);
-    notify('Notas de exame e recurso guardadas com sucesso!', 'success');
   };
 
   const handleExportExcel = () => {

@@ -47,7 +47,35 @@ class ErrorBoundary extends React.Component<Props, State> {
               </p>
             )}
             <button
-              onClick={() => {
+              onClick={async () => {
+                try {
+                  const errMsg = this.state.error?.message?.toLowerCase() || '';
+                  if (errMsg.includes('quota') || errMsg.includes('setitem') || errMsg.includes('edugest_grades')) {
+                    const { loadGradesFromLocalStorage } = await import('./gradeStorage');
+                    loadGradesFromLocalStorage();
+                    try {
+                      const rawLogs = localStorage.getItem('edugest_audit_logs');
+                      if (rawLogs) {
+                        const parsed = JSON.parse(rawLogs);
+                        if (Array.isArray(parsed) && parsed.length > 50) {
+                          localStorage.setItem('edugest_audit_logs', JSON.stringify(parsed.slice(0, 50)));
+                        }
+                      }
+                    } catch {
+                      // ignore
+                    }
+                  }
+                  if ('caches' in window) {
+                    const keys = await caches.keys();
+                    await Promise.all(keys.map((k) => caches.delete(k)));
+                  }
+                  if ('serviceWorker' in navigator) {
+                    const regs = await navigator.serviceWorker.getRegistrations();
+                    await Promise.all(regs.map((r) => r.update()));
+                  }
+                } catch {
+                  // ignore cleanup errors and reload anyway
+                }
                 this.setState({ hasError: false, error: null });
                 window.location.reload();
               }}

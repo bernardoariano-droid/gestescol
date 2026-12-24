@@ -1024,34 +1024,53 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
         const targetSchoolId = cleanSchoolId(list[0]?.schoolId) || 's1';
         await ensureSchoolExists(targetSchoolId);
 
-        let payloads = list.map((g: any) => ({
-          student_id: g.studentId || g.student_id,
-          subject_id: g.subjectId || g.subject_id,
-          period: g.period,
-          type: g.type,
-          value: typeof g.value === 'number' ? g.value : parseFloat(g.value || '0'),
-          nota_exame: g.notaExame !== undefined ? g.notaExame : (g.nota_exame !== undefined ? g.nota_exame : (g.type === 'Exame' || g.period === 'Exame' ? g.value : null)),
-          school_id: cleanSchoolId(g.schoolId || g.school_id) || targetSchoolId
-        })).filter(p => p.student_id && p.subject_id && p.period && p.type);
+        const rawPayloads = list.map((g: any) => {
+          const parsedVal = typeof g.value === 'number' ? g.value : parseFloat(g.value || '0');
+          const safeValue = Number.isFinite(parsedVal) ? parsedVal : 0;
+          const rawExame = g.notaExame !== undefined ? g.notaExame : (g.nota_exame !== undefined ? g.nota_exame : (g.type === 'Exame' || g.period === 'Exame' ? safeValue : null));
+          const parsedExame = rawExame === null || rawExame === undefined ? null : (typeof rawExame === 'number' ? rawExame : parseFloat(rawExame));
+          return {
+            student_id: g.studentId || g.student_id,
+            subject_id: g.subjectId || g.subject_id,
+            period: g.period,
+            type: g.type,
+            value: safeValue,
+            nota_exame: parsedExame !== null && Number.isFinite(parsedExame) ? parsedExame : null,
+            school_id: cleanSchoolId(g.schoolId || g.school_id) || targetSchoolId
+          };
+        }).filter(p => p.student_id && p.subject_id && p.period && p.type);
+
+        // Deduplicate by composite conflict key to avoid PostgreSQL "cannot affect row a second time" error
+        const dedupMap = new Map<string, any>();
+        for (const p of rawPayloads) {
+          dedupMap.set(`${p.student_id}\0${p.subject_id}\0${p.period}\0${p.type}`, p);
+        }
+        let payloads = Array.from(dedupMap.values());
 
         if (payloads.length === 0) return true;
 
         // Ensure all students referenced in grades exist in 'alunos' table so foreign key constraint never fails
         try {
           const uniqueStudentIds = Array.from(new Set(payloads.map(p => p.student_id)));
-          const { data: existingStudents } = await supabase.from('alunos').select('id').in('id', uniqueStudentIds);
-          const existingSet = new Set((existingStudents || []).map((s: any) => s.id));
+          const existingSet = new Set<string>();
+          for (let i = 0; i < uniqueStudentIds.length; i += 200) {
+            const idChunk = uniqueStudentIds.slice(i, i + 200);
+            const { data: existingStudents } = await supabase.from('alunos').select('id').in('id', idChunk);
+            (existingStudents || []).forEach((s: any) => existingSet.add(s.id));
+          }
           const missingStudents = uniqueStudentIds.filter(id => !existingSet.has(id));
 
           if (missingStudents.length > 0) {
-            const stubs = missingStudents.map(id => ({
-              id,
-              name: 'Estudante ' + id,
-              bi: 'N/A',
-              enrollment_status: 'Matriculado',
-              school_id: targetSchoolId
-            }));
-            await supabase.from('alunos').upsert(stubs, { onConflict: 'id', ignoreDuplicates: true });
+            for (let i = 0; i < missingStudents.length; i += 200) {
+              const stubs = missingStudents.slice(i, i + 200).map(id => ({
+                id,
+                name: 'Estudante ' + id,
+                bi: 'N/A',
+                enrollment_status: 'Matriculado',
+                school_id: targetSchoolId
+              }));
+              await supabase.from('alunos').upsert(stubs, { onConflict: 'id', ignoreDuplicates: true });
+            }
           }
         } catch (studentErr) {
           console.warn('Aviso ao verificar alunos das notas:', studentErr);
@@ -1063,14 +1082,22 @@ export async function pushItemToSupabase(action: { type: string; data: any }) {
           return rest;
         });
 
-        // 1. Try batch upsert on pautas, with fallback if nota_exame column is not yet in the DB
-        let { error } = await supabase.from('pautas').upsert(payloads, { onConflict: 'student_id,subject_id,period,type' });
-
-        if (error && (error.code === 'PGRST204' || (error.message && error.message.includes('nota_exame')))) {
-          console.warn('Coluna nota_exame ainda não existe em pautas. A reenviar sem nota_exame...');
-          payloads = stripNotaExame(payloads);
-          const resRetry = await supabase.from('pautas').upsert(payloads, { onConflict: 'student_id,subject_id,period,type' });
-          error = resRetry.error;
+        // 1. Try batched upsert on pautas (200 rows/chunk), with fallback if nota_exame column is missing
+        const BATCH_SIZE = 200;
+        let error: any = null;
+        for (let i = 0; i < payloads.length; i += BATCH_SIZE) {
+          let chunk = payloads.slice(i, i + BATCH_SIZE);
+          let res = await supabase.from('pautas').upsert(chunk, { onConflict: 'student_id,subject_id,period,type' });
+          if (res.error && (res.error.code === 'PGRST204' || (res.error.message && res.error.message.includes('nota_exame')))) {
+            console.warn('Coluna nota_exame ainda não existe em pautas. A reenviar sem nota_exame...');
+            payloads = stripNotaExame(payloads);
+            chunk = payloads.slice(i, i + BATCH_SIZE);
+            res = await supabase.from('pautas').upsert(chunk, { onConflict: 'student_id,subject_id,period,type' });
+          }
+          if (res.error) {
+            error = res.error;
+            break;
+          }
         }
 
         if (error) {
@@ -1547,6 +1574,7 @@ export async function sendBulkStudentsToBackend(students: any[]): Promise<boolea
  * Envia lançamento de notas de pauta directamente para o backend (/api/grades/save)
  */
 export async function sendGradesToBackend(grades: any[]): Promise<boolean> {
+  if (!Array.isArray(grades) || grades.length === 0) return true;
   try {
     const res = await fetch('/api/grades/save', {
       method: 'POST',
@@ -1560,8 +1588,8 @@ export async function sendGradesToBackend(grades: any[]): Promise<boolean> {
   } catch (err) {
     console.warn('[Frontend] Backend indisponível para notas. Recorrendo à sincronização direta:', err);
   }
-  // Fallback seguro
-  return await pushItemToSupabase({ type: 'ACTUALIZAR_NOTAS', data: grades });
+  // Fallback seguro com retentativas
+  return await pushItemToSupabaseWithRetry({ type: 'ACTUALIZAR_NOTAS', data: grades }, 2, 800, 6000);
 }
 
 /**

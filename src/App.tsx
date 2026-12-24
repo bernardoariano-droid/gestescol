@@ -1377,9 +1377,9 @@ export default function App() {
   };
 
   // Sync Action helper with exponential backoff & integrity validation
-  const queueSyncAction = async (type: string, description: string, data: any = null) => {
+  const queueSyncAction = async (type: string, description: string, data: any = null, forceQueueOnly: boolean = false) => {
     const actuallyOnline = isOnline && !isSimulatedOffline;
-    if (!actuallyOnline) {
+    if (!actuallyOnline || forceQueueOnly) {
       const newItem = {
         id: Math.random().toString(36).substring(2, 11),
         type,
@@ -1392,7 +1392,12 @@ export default function App() {
         safeLocalStorageSetItem('edugest_sync_queue', JSON.stringify(cleaned));
         return cleaned;
       });
-      showToast(`Guardado localmente (Modo Offline): ${description}`, 'info');
+      showToast(
+        forceQueueOnly
+          ? `Guardado localmente (fila de sincronização): ${description}`
+          : `Guardado localmente (Modo Offline): ${description}`,
+        forceQueueOnly ? 'warning' : 'info'
+      );
     } else {
       try {
         await pushItemToSupabaseWithRetry({ type, data }, 3, 1000, 6000);
@@ -2221,7 +2226,7 @@ export default function App() {
       };
       const updatedSchools = schools.map((s) => (s.id === targetSchool.id ? updatedSchool : s));
       setSchools(updatedSchools);
-      localStorage.setItem('edugest_schools', JSON.stringify(updatedSchools));
+      safeLocalStorageSetItem('edugest_schools', JSON.stringify(updatedSchools));
       queueSyncAction('ACTUALIZAR_ESCOLA', `Criação do ano lectivo ${trimmed} em "${targetSchool.name}"`, updatedSchool);
 
       if (activateImmediately) {
@@ -2321,7 +2326,7 @@ export default function App() {
       };
       const updatedSchools = schools.map((s) => (s.id === targetSchool.id ? updatedSchool : s));
       setSchools(updatedSchools);
-      localStorage.setItem('edugest_schools', JSON.stringify(updatedSchools));
+      safeLocalStorageSetItem('edugest_schools', JSON.stringify(updatedSchools));
 
       // Switch active year to the newly opened year
       setSelectedAcademicYearBySchool((prev) => {
@@ -3113,11 +3118,26 @@ export default function App() {
     }
 
     registerAcademicYearEntities({ grades: changedGrades.filter(isMeaningfulGrade) });
-    showToast('Notas enviadas e guardadas com sucesso!', 'success');
-    sendGradesToBackend(changedGrades).catch(err => {
-      console.warn('Erro ao enviar notas ao backend:', err);
-    });
-    queueSyncAction('ACTUALIZAR_NOTAS', 'Actualização de pauta de notas', changedGrades);
+    const actuallyOnline = isOnline && !isSimulatedOffline;
+    if (!actuallyOnline) {
+      queueSyncAction('ACTUALIZAR_NOTAS', 'Actualização de pauta de notas', changedGrades, true);
+      return;
+    }
+
+    showToast('Notas guardadas! A sincronizar na nuvem...', 'info');
+    sendGradesToBackend(changedGrades)
+      .then((ok) => {
+        if (ok) {
+          showToast('Notas enviadas e guardadas com sucesso!', 'success');
+          setSyncRetryCount(0);
+        } else {
+          queueSyncAction('ACTUALIZAR_NOTAS', 'Actualização de pauta de notas', changedGrades, true);
+        }
+      })
+      .catch(err => {
+        console.warn('Erro ao enviar notas ao backend:', err);
+        queueSyncAction('ACTUALIZAR_NOTAS', 'Actualização de pauta de notas', changedGrades, true);
+      });
   };
 
   const onAddUser = (user: SystemUser) => {
@@ -3145,14 +3165,14 @@ export default function App() {
       if (existingTeacher) {
         setTeachers(prev => {
           const updated = prev.map(t => t.id === teacherObj.id ? teacherObj : t);
-          localStorage.setItem('edugest_teachers', JSON.stringify(updated));
+          safeLocalStorageSetItem('edugest_teachers', JSON.stringify(updated));
           return updated;
         });
         queueSyncAction('ACTUALIZAR_PROFESSOR', `Atualização do professor "${user.name}"`, teacherObj);
       } else {
         setTeachers(prev => {
           const updated = [...prev, teacherObj];
-          localStorage.setItem('edugest_teachers', JSON.stringify(updated));
+          safeLocalStorageSetItem('edugest_teachers', JSON.stringify(updated));
           return updated;
         });
         queueSyncAction('CADASTRAR_PROFESSOR', `Cadastro do professor "${user.name}"`, teacherObj);
@@ -3188,14 +3208,14 @@ export default function App() {
       if (existingTeacher) {
         setTeachers(prev => {
           const updated = prev.map(t => t.id === teacherObj.id ? teacherObj : t);
-          localStorage.setItem('edugest_teachers', JSON.stringify(updated));
+          safeLocalStorageSetItem('edugest_teachers', JSON.stringify(updated));
           return updated;
         });
         queueSyncAction('ACTUALIZAR_PROFESSOR', `Atualização do professor "${user.name}"`, teacherObj);
       } else {
         setTeachers(prev => {
           const updated = [...prev, teacherObj];
-          localStorage.setItem('edugest_teachers', JSON.stringify(updated));
+          safeLocalStorageSetItem('edugest_teachers', JSON.stringify(updated));
           return updated;
         });
         queueSyncAction('CADASTRAR_PROFESSOR', `Cadastro do professor "${user.name}"`, teacherObj);
@@ -3720,7 +3740,7 @@ export default function App() {
                   value={selectedSchoolId}
                   onChange={(e) => {
                     setSelectedSchoolId(e.target.value);
-                    localStorage.setItem('edugest_selected_school_id', e.target.value);
+                    safeLocalStorageSetItem('edugest_selected_school_id', e.target.value);
                   }}
                   className="bg-transparent border-none text-xs font-black text-neutral-800 outline-none pr-2 cursor-pointer focus:ring-0"
                 >
@@ -3826,7 +3846,7 @@ export default function App() {
                     };
                     const updatedSchools = schools.map(s => s.id === currentSchool.id ? updatedSchool : s);
                     setSchools(updatedSchools);
-                    localStorage.setItem('edugest_schools', JSON.stringify(updatedSchools));
+                    safeLocalStorageSetItem('edugest_schools', JSON.stringify(updatedSchools));
                     showToast('Assinatura activada com sucesso! Todas as funcionalidades foram restauradas.', 'success');
                     try {
                       await pushItemToSupabaseWithRetry({
@@ -4293,7 +4313,7 @@ export default function App() {
                   showToast={showToast}
                   setSchoolSettings={(newSettings) => {
                     setSchoolSettings(newSettings);
-                    localStorage.setItem('edugest_school_settings', JSON.stringify(newSettings));
+                    safeLocalStorageSetItem('edugest_school_settings', JSON.stringify(newSettings));
                     if (currentSchool) {
                       const targetId = currentSchool.id;
                       const updatedSchools = schools.map(s => s.id === targetId ? {
@@ -4309,7 +4329,7 @@ export default function App() {
                         logoBase64: newSettings.logoBase64,
                       } : s);
                       setSchools(updatedSchools);
-                      localStorage.setItem('edugest_schools', JSON.stringify(updatedSchools));
+                      safeLocalStorageSetItem('edugest_schools', JSON.stringify(updatedSchools));
                       pushItemToSupabaseWithRetry({
                         type: 'ACTUALIZAR_ESCOLA',
                         data: updatedSchools.find(s => s.id === targetId)
@@ -8548,7 +8568,8 @@ function AcademicView({ classes, students, grades, onUpdateGrades, getGrade, tea
 
   const updateLocalGrade = (studentId: string, subjectId: string, period: string, type: 'AC1' | 'AC2' | 'AC3' | 'MAC' | 'NPT', value: number) => {
     const scale = selectedClass ? getGradeScale(selectedClass.level).max : 20;
-    const clampedValue = Math.min(scale, Math.max(0, value));
+    const safeVal = Number.isFinite(value) ? value : 0;
+    const clampedValue = Math.min(scale, Math.max(0, safeVal));
     setLocalGrades(prev => {
       let updated = prev.map(g => (g.studentId === studentId && g.subjectId === subjectId && g.period === period && g.type === type) ? { ...g, value: clampedValue } : g);
       const existing = prev.find(g => g.studentId === studentId && g.subjectId === subjectId && g.period === period && g.type === type);
@@ -12379,7 +12400,7 @@ function AuthView({ onLogin }: { onLogin: (user: { email: string, name: string, 
               schoolId: dbUser.school_id
             };
             users.push(user);
-            localStorage.setItem('edugest_users', JSON.stringify(users));
+            safeLocalStorageSetItem('edugest_users', JSON.stringify(users));
           }
         }
       } catch (err) {
@@ -12710,6 +12731,11 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
     [students, selectedClassId]
   );
 
+  useEffect(() => {
+    setIsEditing(false);
+    setLocalGrades([]);
+  }, [selectedClassId, selectedSubject, selectedPeriod]);
+
   const classLevel = selectedClass?.level || '';
   const isExam = useMemo(() => isExamClass(selectedClass?.level), [selectedClass?.level]);
   const gradeScale = useMemo(() => getGradeScale(classLevel), [classLevel]);
@@ -12758,72 +12784,76 @@ function MiniPautasView({ classes, students, grades, onUpdateGrades, getGrade, s
 
   const updateLocalGrade = (studentId: string, type: 'AC1' | 'AC2' | 'AC3' | 'MAC' | 'NPT' | 'Exame' | 'REC', value: number) => {
     const scale = gradeScale.max || 20;
-    const clampedValue = Math.min(scale, Math.max(0, value));
+    const safeVal = Number.isFinite(value) ? value : 0;
+    const clampedValue = Math.min(scale, Math.max(0, safeVal));
     setLocalGrades(prev => {
+      const targetPeriod: Grade['period'] =
+        (type === 'Exame' || selectedPeriod === 'Exame')
+          ? 'Exame'
+          : (type === 'REC' || selectedPeriod === 'Recurso')
+            ? 'Recurso'
+            : (selectedPeriod as Grade['period']);
+
+      let foundTarget = false;
       let updated = prev.map(g => {
         if (g.studentId === studentId && g.subjectId === selectedSubject) {
-          if (type === 'Exame' || selectedPeriod === 'Exame') {
-            if (g.type === 'Exame' || g.period === 'Exame') {
-              return { ...g, value: clampedValue, notaExame: clampedValue };
-            }
+          if (targetPeriod === 'Exame' && (g.type === 'Exame' || g.period === 'Exame')) {
+            foundTarget = true;
+            return { ...g, value: clampedValue, notaExame: clampedValue };
           }
-          if (type === 'REC' || selectedPeriod === 'Recurso') {
-            if (g.type === 'REC' || g.period === 'Recurso') {
-              return { ...g, value: clampedValue, notaRecurso: clampedValue };
-            }
+          if (targetPeriod === 'Recurso' && (g.type === 'REC' || g.period === 'Recurso')) {
+            foundTarget = true;
+            return { ...g, value: clampedValue, notaRecurso: clampedValue };
           }
-          if (g.period === selectedPeriod && g.type === type) {
+          if (targetPeriod !== 'Exame' && targetPeriod !== 'Recurso' && g.period === targetPeriod && g.type === type) {
+            foundTarget = true;
             return { ...g, value: clampedValue };
           }
         }
         return g;
       });
 
-      if (type === 'Exame' || selectedPeriod === 'Exame') {
-        const hasExame = updated.some(g => g.studentId === studentId && g.subjectId === selectedSubject && g.period === 'Exame' && g.type === 'Exame');
-        if (!hasExame) {
-          updated.push({
-            studentId,
-            subjectId: selectedSubject,
-            period: 'Exame',
-            type: 'Exame',
-            value: clampedValue,
-            notaExame: clampedValue,
-            schoolId: selectedClass?.schoolId
-          });
-        }
+      if (!foundTarget) {
+        const newEntry: Grade = {
+          studentId,
+          subjectId: selectedSubject,
+          period: targetPeriod,
+          type: targetPeriod === 'Exame' ? 'Exame' : targetPeriod === 'Recurso' ? 'REC' : type,
+          value: clampedValue,
+          schoolId: selectedClass?.schoolId,
+        };
+        if (targetPeriod === 'Exame') newEntry.notaExame = clampedValue;
+        if (targetPeriod === 'Recurso') newEntry.notaRecurso = clampedValue;
+        updated.push(newEntry);
       }
 
-      if (type === 'REC' || selectedPeriod === 'Recurso') {
-        const hasRec = updated.some(g => g.studentId === studentId && g.subjectId === selectedSubject && g.period === 'Recurso' && g.type === 'REC');
-        if (!hasRec) {
-          updated.push({
-            studentId,
-            subjectId: selectedSubject,
-            period: 'Recurso',
-            type: 'REC',
-            value: clampedValue,
-            notaRecurso: clampedValue,
-            schoolId: selectedClass?.schoolId
-          });
-        }
-      }
-
-      if (['AC1', 'AC2', 'AC3'].includes(type)) {
+      if (['AC1', 'AC2', 'AC3'].includes(type) && targetPeriod !== 'Exame' && targetPeriod !== 'Recurso') {
         const getVal = (t: 'AC1' | 'AC2' | 'AC3') => {
           if (t === type) return clampedValue;
-          const found = updated.find(g => g.studentId === studentId && g.subjectId === selectedSubject && g.period === selectedPeriod && g.type === t);
-          return found ? found.value : (getGrade(studentId, selectedSubject, selectedPeriod, t) || 0);
+          const found = updated.find(g => g.studentId === studentId && g.subjectId === selectedSubject && g.period === targetPeriod && g.type === t);
+          return found ? found.value : (getGrade(studentId, selectedSubject, targetPeriod, t) || 0);
         };
         const ac1 = getVal('AC1');
         const ac2 = getVal('AC2');
         const ac3 = getVal('AC3');
         const newMac = Number(((ac1 + ac2 + ac3) / 3).toFixed(1));
-        updated = updated.map(g => 
-          (g.studentId === studentId && g.subjectId === selectedSubject && g.period === selectedPeriod && g.type === 'MAC')
-          ? { ...g, value: newMac }
-          : g
-        );
+        const hasMac = updated.some(g => g.studentId === studentId && g.subjectId === selectedSubject && g.period === targetPeriod && g.type === 'MAC');
+        if (hasMac) {
+          updated = updated.map(g =>
+            (g.studentId === studentId && g.subjectId === selectedSubject && g.period === targetPeriod && g.type === 'MAC')
+              ? { ...g, value: newMac }
+              : g
+          );
+        } else {
+          updated.push({
+            studentId,
+            subjectId: selectedSubject,
+            period: targetPeriod,
+            type: 'MAC',
+            value: newMac,
+            schoolId: selectedClass?.schoolId,
+          });
+        }
       }
 
       return updated;
@@ -16198,45 +16228,40 @@ function TeacherPortalView({
   const handleGradeChange = (studentId: string, type: 'AC1' | 'AC2' | 'AC3' | 'MAC' | 'NPT' | 'Exame', value: number) => {
     if (!selectedAssignment) return;
     
-    let newGrades = [...grades];
-    const newValue = Math.min(getGradeScale(currentClass?.level || '').max, Math.max(0, value));
-
-    const setSingleGrade = (t: 'AC1' | 'AC2' | 'AC3' | 'MAC' | 'NPT' | 'Exame', val: number) => {
-      const idx = newGrades.findIndex(g => 
-        g.studentId === studentId && 
-        g.subjectId === selectedAssignment.subject && 
-        g.period === selectedPeriod && 
-        g.type === t
-      );
-      if (idx > -1) {
-        newGrades[idx] = { ...newGrades[idx], value: val };
-      } else {
-        newGrades.push({
-          studentId,
-          subjectId: selectedAssignment.subject,
-          period: selectedPeriod,
-          type: t,
-          value: val
-        });
+    const safeVal = Number.isFinite(value) ? value : 0;
+    const newValue = Math.min(getGradeScale(currentClass?.level || '').max, Math.max(0, safeVal));
+    const updatedSlice: Grade[] = [
+      {
+        studentId,
+        subjectId: selectedAssignment.subject,
+        period: selectedPeriod,
+        type,
+        value: newValue,
+        schoolId: currentClass?.schoolId,
+        ...(type === 'Exame' ? { notaExame: newValue } : {})
       }
-    };
-
-    setSingleGrade(type, newValue);
+    ];
 
     if (['AC1', 'AC2', 'AC3'].includes(type)) {
       const getVal = (t: 'AC1' | 'AC2' | 'AC3') => {
         if (t === type) return newValue;
-        const item = newGrades.find(g => g.studentId === studentId && g.subjectId === selectedAssignment.subject && g.period === selectedPeriod && g.type === t);
-        return item ? item.value : (getGrade(studentId, selectedAssignment.subject, selectedPeriod, t) || 0);
+        return getGrade(studentId, selectedAssignment.subject, selectedPeriod, t) || 0;
       };
       const ac1 = getVal('AC1');
       const ac2 = getVal('AC2');
       const ac3 = getVal('AC3');
       const macVal = Number(((ac1 + ac2 + ac3) / 3).toFixed(1));
-      setSingleGrade('MAC', macVal);
+      updatedSlice.push({
+        studentId,
+        subjectId: selectedAssignment.subject,
+        period: selectedPeriod,
+        type: 'MAC',
+        value: macVal,
+        schoolId: currentClass?.schoolId
+      });
     }
 
-    onUpdateGrades(newGrades);
+    onUpdateGrades(updatedSlice);
   };
 
   return (

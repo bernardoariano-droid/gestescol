@@ -1,5 +1,5 @@
 // GestEscola Service Worker - Network First Strategy with Offline Support
-const CACHE_NAME = 'gestescola-v2';
+const CACHE_NAME = 'gestescola-v3';
 
 self.addEventListener('install', (event) => {
   // Activate immediately without waiting for old tabs to close
@@ -7,7 +7,7 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  // Clear any outdated caches from previous versions (including gestescola-v1)
+  // Clear any outdated caches from previous versions
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
@@ -33,9 +33,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-First: Always fetch the latest version from server/Vercel
+  // Always bypass HTTP cache for HTML navigations so users get the latest deployed bundle
+  const networkRequest = event.request.mode === 'navigate'
+    ? new Request(event.request, { cache: 'no-store' })
+    : event.request;
+
+  // Network-First: Always fetch the latest version from server
   event.respondWith(
-    fetch(event.request)
+    fetch(networkRequest)
       .then((networkResponse) => {
         // Cache valid responses for offline use
         if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {

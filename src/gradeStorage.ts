@@ -266,8 +266,10 @@ export function saveGradesToStorage(grades: Grade[]): void {
     return;
   }
 
-  // Quota exceeded: trim verbose audit logs and retry once before spilling to IndexedDB.
+  // Quota exceeded: trim verbose audit logs and clear previous oversized value before retrying.
+  // Some mobile browsers check quota before releasing the replaced key's storage.
   tryTrimAuditLogs();
+  safeLocalStorageRemoveItem(GRADES_STORAGE_KEY);
   if (safeLocalStorageSetItem(GRADES_STORAGE_KEY, encoded)) {
     if (isGradesStoredInIndexedDB()) {
       safeLocalStorageRemoveItem(GRADES_IDB_FLAG_KEY);
@@ -276,8 +278,7 @@ export function saveGradesToStorage(grades: Grade[]): void {
     return;
   }
 
-  // Still over localStorage quota: remove oversized entry from localStorage and persist safely in IndexedDB.
-  safeLocalStorageRemoveItem(GRADES_STORAGE_KEY);
+  // Still over localStorage quota: persist safely in IndexedDB.
   safeLocalStorageSetItem(GRADES_IDB_FLAG_KEY, '1');
   void saveGradesToIndexedDB(compacted);
 }
